@@ -1,10 +1,10 @@
-# Steam Workshop page draft for Tag Switch Planner (v0.1).
+# Steam Workshop page draft for Tag Switch Planner (v0.2).
 # Paths are relative to this file.
 #
 # Publishing (desktop Steam must be running and signed in; requires Harmony loader):
 #   eu4-harmony package . --out dist/tag-switch-planner
 #   eu4-harmony workshop upload --config workshop.toml --create --sync-page
-# Later updates of only the page (title, description, cover, slides, tags):
+# Later updates of only the page (title, description, cover, tags):
 #   eu4-harmony workshop sync-page --config workshop.toml
 # `content` is a build output of `eu4-harmony package` and is not committed.
 
@@ -14,11 +14,7 @@ cover = "workshop/thumbnail.png"
 tags = ["Gameplay", "Utilities"]
 # Harmony loader Workshop item id, if it is published there:
 # required_items = [0]
-slides = [
-  "workshop/preview_1.png",
-  "workshop/preview_2.png",
-  "workshop/preview_3.png",
-]
+# No slides/preview images before the first release; cover only.
 
 [titles]
 english = "Tag Switch Planner"

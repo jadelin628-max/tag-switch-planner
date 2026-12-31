@@ -628,8 +628,9 @@ local function names_of(core, req, field, lang)
 end
 
 -- Short one-line requirement summary.
-function M.req_short(req, catalog, core, lang)
+function M.req_short(req, catalog, core, lang, max_parts)
   req = req or {}
+  max_parts = max_parts or 4
   local parts = {}
   local function add(s) if s and s ~= "" then parts[#parts + 1] = s end end
   if #(req.cultures or {}) > 0 then add(M.t(lang, "req_culture", names_of(core, req, "cultures", lang))) end
@@ -655,10 +656,10 @@ function M.req_short(req, catalog, core, lang)
   if #(req.need_tags or {}) > 0 then add(M.t(lang, "req_need", taglist(catalog, req.need_tags, lang, 3))) end
   if #(req.not_tags or {}) > 0 then add(M.t(lang, "req_not", taglist(catalog, req.not_tags, lang, 3))) end
   if #parts == 0 then return M.t(lang, "dash") end
-  if #parts > 4 then
+  if #parts > max_parts then
     local head = {}
-    for i = 1, 4 do head[#head + 1] = parts[i] end
-    return table.concat(head, " · ") .. M.t(lang, "more", #parts - 4)
+    for i = 1, max_parts do head[#head + 1] = parts[i] end
+    return table.concat(head, " · ") .. M.t(lang, "more", #parts - max_parts)
   end
   return table.concat(parts, " · ")
 end
@@ -2130,6 +2131,7 @@ function M.browse_row(id, ctx, held)
   local detail = { title = "?", lines = {} }
   local lines = {}
   local function fx_lines(fx)
+    lines[#lines + 1] = M.t(lang, "fx_head")
     for _, l in ipairs(M.fx_lines(fx, core, lang)) do lines[#lines + 1] = l end
   end
   if kind == "mod" then
@@ -2266,6 +2268,7 @@ function M.browse_row(id, ctx, held)
       row.how_text = M.t(lang, "how_monument_plain")
     end
     lines[#lines + 1] = M.t(lang, "sk_mon")
+    lines[#lines + 1] = M.t(lang, "fx_head")
     local shown = math.max(1, #tk - 2)
     for i = shown, #tk do
       lines[#lines + 1] = "• " .. tk[i] .. M.t(lang, "colon") .. M.fx_summary(tiers[tk[i]], core, lang, 5)
@@ -2299,6 +2302,833 @@ function M.browse_row(id, ctx, held)
   row.tip = M.join_tip(tip_lines, 13, 120)
   row.detail = detail
   return row
+end
+
+-- ===========================================================================
+-- v0.2: tint colours & importance, dropdown pickers, route home, filtered browse
+-- ===========================================================================
+-- Colours follow the modifier-tint mod (创意工坊 3253723536): each effect name
+-- carries the same §X code the tint mod gives it, and its order (M,V,O,l,G,Y,E,J)
+-- decides which modifiers are listed first: M is the most important.
+local TINT_RANK = { M = 1, V = 2, O = 3, l = 4, G = 5, Y = 6, E = 7, J = 8 }
+M.TINT_RANK = TINT_RANK
+local NO_RANK = 99
+
+function M.colorize(text, code)
+  if code and TINT_RANK[code] and text and text ~= "" then
+    return "§" .. code .. text .. "§!"
+  end
+  return text
+end
+
+function M.fx_color(core, key)
+  local p = core and core.fxnames and core.fxnames[key]
+  local c = p and p[3]
+  if c and TINT_RANK[c] then return c end
+  return nil
+end
+
+-- Most important colour among the effects of an fx table.
+function M.fx_rank(fx, core)
+  local best, bc = NO_RANK, nil
+  for k, v in pairs(fx or {}) do
+    if type(v) == "number" and v ~= 0 then
+      local c = M.fx_color(core, k)
+      local r = c and TINT_RANK[c] or NO_RANK
+      if r < best then best, bc = r, c end
+    end
+  end
+  return best, bc
+end
+
+-- Stored rank for catalog entries (mods, tmods, tags' ni); falls back to fx.
+local function entry_rank(e, core)
+  if not e then return NO_RANK, nil end
+  if e.imp then return e.imp, e.col end
+  return M.fx_rank(e.fx, core)
+end
+
+local EXTRA = {
+  f_all = { zh = "全部", en = "All" },
+  f_now_cat = { zh = "类别：{1}", en = "Category: {1}" },
+  f_now_fx = { zh = "具体修正：{1}", en = "Modifier: {1}" },
+  f_pt = { zh = "期限：{1}", en = "Lifetime: {1}" },
+  f_kind = { zh = "来源：{1}", en = "Source: {1}" },
+  f_cat = { zh = "类别：{1}", en = "Category: {1}" },
+  f_cont = { zh = "大洲：{1}", en = "Continent: {1}" },
+  f_ctype = { zh = "国家类型：{1}", en = "Country type: {1}" },
+
+  pt_all = { zh = "全部期限", en = "Any lifetime" },
+  pt_perm = { zh = "永久修正", en = "Permanent" },
+  pt_timed = { zh = "限时修正", en = "Timed" },
+  kind_all = { zh = "全部来源", en = "All sources" },
+
+  cont_all = { zh = "全部大洲", en = "All continents" },
+  ctype_all = { zh = "全部国家", en = "All countries" },
+  ctype_init = { zh = "初始国家（1444 已存在）", en = "Initial countries (exist in 1444)" },
+  ctype_form = { zh = "可成立国家（1444 不存在）", en = "Formables (not in 1444)" },
+  ctype_egt = { zh = "终局国家", en = "End-game countries" },
+  ctype_other = { zh = "其它", en = "Other" },
+  ctype_short_all = { zh = "全部", en = "all" },
+  ctype_short_init = { zh = "初始", en = "initial" },
+  ctype_short_form = { zh = "可成立", en = "formable" },
+  ctype_short_egt = { zh = "终局", en = "end-game" },
+  ctype_short_other = { zh = "其它", en = "other" },
+  ctype_short_egt_init = { zh = "初始·终局", en = "initial+end" },
+  ctype_short_form_egt = { zh = "可成立·终局", en = "formable+end" },
+
+  pick_t_cat = { zh = "选择类别", en = "Choose category" },
+  pick_t_fx = { zh = "选择具体修正", en = "Choose modifier" },
+  pick_t_pt = { zh = "选择期限类型", en = "Choose lifetime" },
+  pick_t_kind = { zh = "选择来源类型", en = "Choose source" },
+  pick_t_cont = { zh = "选择大洲", en = "Choose continent" },
+  pick_t_type = { zh = "选择国家类型", en = "Choose country type" },
+  pick_title = { zh = "选择{1} ｜ 第 {2}/{3} 页（当前：{4}）", en = "Choose {1} | page {2}/{3} (now: {4})" },
+  pick_empty = { zh = "没有可选项。", en = "No options." },
+
+  now_sum_ff = { zh = "持有：永久 {1} 项，限时 {2} 项 ｜ 类别「{3}」· 修正「{4}」：{5} 项。悬停修正或点「详情」看效果与触发来源。", en = "Held: {1} permanent, {2} timed | Category '{3}', Modifier '{4}': {5}. Hover a modifier or press Details for effects and sources." },
+
+  browse_hint3 = { zh = "期限「{1}」｜ 来源「{2}」｜ 类别「{3}」：{4} 条 ｜ 第 {5}/{6} 页 ｜ 按重要度排序（M›V›O›l›G›Y›E›J）", en = "Lifetime '{1}' | Source '{2}' | Category '{3}': {4} items | page {5}/{6} | sorted by importance (M>V>O>l>G>Y>E>J)" },
+
+  home_sum = { zh = "主页 · {1} ｜ {2} 站 ｜ 修正 {3} 项 ｜ 已完成 {4} 项 ｜ ✔ 为已完成，○ 为未完成", en = "Home · {1} | {2} stops | {3} modifiers | {4} done | ✔ done, ○ not yet" },
+  home_sum_custom = { zh = "主页 · 自定义路线 ｜ {1} 站 ｜ 已选修正 {2} 项 ｜ 已完成 {3} 项 ｜ ✔ 为已完成，○ 为未完成", en = "Home · custom route | {1} stops | {2} picked modifiers | {3} done | ✔ done, ○ not yet" },
+  home_empty = { zh = "主页还没有路线：到「社区路线」选一条猴戏路线后点「应用到主页」，或在「自定义」规划后点「应用自定义路线」。", en = "No route applied yet: pick a monkey-business route under Community and press Apply to home, or plan one under Custom and press Apply custom route." },
+  home_stop = { zh = "{1}. {2}（{3}）", en = "{1}. {2} ({3})" },
+  home_n_mods = { zh = "{1} 项修正 · 已得 {2}", en = "{1} modifiers · {2} held" },
+  home_cstop = { zh = "{1}. {2}（{3}）· {4} 年 · 已选 {5} 项", en = "{1}. {2} ({3}) · {4} · {5} picked" },
+  home_cstop_none = { zh = "{1}. {2}（{3}）· {4} 年 · 未选修正", en = "{1}. {2} ({3}) · {4} · no modifier picked" },
+  src_m_short = { zh = "任务奖励", en = "Mission reward" },
+  src_d_short = { zh = "决议奖励", en = "Decision reward" },
+  applied_tip = { zh = "已应用到主页：{1}", en = "Applied to home: {1}" },
+
+  custom_no_targets_f = { zh = "当前筛选下没有可选的变身目标。", en = "No formable target matches these filters." },
+  custom_right_add_f = { zh = "为第 {1} 站「{2}」挑选下一站（大洲：{3} ｜ 类型：{4}）：", en = "Pick the next stop after stop {1} '{2}' (continent: {3} | type: {4}):" },
+  custom_home_none = { zh = "自定义路线还没有选任何修正。", en = "No modifier picked in the custom route yet." },
+  ok = { zh = "已确认", en = "OK" },
+}
+for k, v in pairs(EXTRA) do P[k] = v end
+
+local CONT_ZH = { europe = "欧洲", asia = "亚洲", africa = "非洲", north_america = "北美", south_america = "南美", oceania = "大洋洲" }
+local CONT_EN = { europe = "Europe", asia = "Asia", africa = "Africa", north_america = "North America", south_america = "South America", oceania = "Oceania" }
+M.CONTINENTS = { "europe", "asia", "africa", "north_america", "south_america", "oceania" }
+M.CTYPE_FILTERS = { "all", "init", "form", "egt", "other" }
+M.PT_FILTERS = { "all", "perm", "timed" }
+M.CAT_FILTERS = { "all", "mil", "eco", "adm", "dip", "other" }
+M.BROWSE_KINDS = { "missions", "decisions", "ideas", "policies", "reforms", "ages", "privileges", "triggered", "monuments", "ni" }
+M.BROWSE_KIND_ALL = { "mods", "missions", "decisions", "ideas", "policies", "reforms", "ages", "privileges", "triggered", "monuments", "ni", "tmods" }
+
+function M.cont_label(lang, code)
+  if not code then return M.t(lang, "dash") end
+  if code == "all" then return M.t(lang, "cont_all") end
+  if lang == "zh" then return CONT_ZH[code] or code end
+  return CONT_EN[code] or code
+end
+
+function M.ctype_label(lang, key)
+  return M.t(lang, "ctype_" .. (key or "all"))
+end
+
+function M.ctype_short(lang, tag_entry)
+  local e = tag_entry or {}
+  local init = (e.init == 1 or e.init == true)
+  local egt = (e.egt == 1 or e.egt == true)
+  local form = e.formable and true or false
+  local key
+  if init and egt then key = "egt_init"
+  elseif init then key = "init"
+  elseif form and egt then key = "form_egt"
+  elseif form then key = "form"
+  elseif egt then key = "egt"
+  else key = "other" end
+  return M.t(lang, "ctype_short_" .. key)
+end
+
+-- ---------------------------------------------------------------------------
+-- Effects with tint colours; summaries and tooltips keep the full text
+-- ---------------------------------------------------------------------------
+function M.fx_parts(fx, core, lang)
+  local parts = {}
+  for k, v in pairs(fx or {}) do
+    if type(v) == "number" and v ~= 0 then
+      local pairv = core.fxnames and core.fxnames[k]
+      local nm = M.pair(pairv, lang, k)
+      local c = pairv and pairv[3] or nil
+      if c and not TINT_RANK[c] then c = nil end
+      local unit = (core.units and core.units[k]) or "pct"
+      local val = M.fmt_val(unit, v)
+      parts[#parts + 1] = {
+        key = k, name = nm, col = c, rank = c and TINT_RANK[c] or NO_RANK,
+        value = v, unit = unit, text = nm .. " " .. val,
+        ctext = M.colorize(nm, c) .. " " .. val,
+      }
+    end
+  end
+  table.sort(parts, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    local aa, bb = math.abs(a.value), math.abs(b.value)
+    if aa ~= bb then return aa > bb end
+    return a.key < b.key
+  end)
+  return parts
+end
+
+function M.fx_summary(fx, core, lang, limit)
+  limit = limit or 3
+  local parts = M.fx_parts(fx, core, lang)
+  local out = {}
+  for i = 1, math.min(#parts, limit) do out[#out + 1] = parts[i].ctext end
+  if #out == 0 then return M.t(lang, "dash") end
+  local s = table.concat(out, lang == "zh" and "，" or ", ")
+  if #parts > limit then s = s .. M.t(lang, "more", #parts - limit) end
+  return s
+end
+
+function M.fx_lines(fx, core, lang)
+  local parts = M.fx_parts(fx, core, lang)
+  local lines = {}
+  for _, p in ipairs(parts) do lines[#lines + 1] = "• " .. p.ctext end
+  if #lines == 0 then lines[1] = "• " .. M.t(lang, "no_fx") end
+  return lines
+end
+
+-- Tooltips keep everything: no clipping at the old 12 lines / 120 chars.
+function M.join_tip(lines, max_lines, max_chars)
+  max_lines = max_lines or 40
+  max_chars = max_chars or 260
+  local out = {}
+  for i = 1, math.min(#(lines or {}), max_lines) do
+    out[#out + 1] = clip(tostring(lines[i]), max_chars)
+  end
+  if #(lines or {}) > max_lines then
+    out[#out + 1] = "…"
+  end
+  return table.concat(out, "\n")
+end
+
+function M.mod_tooltip(ctx, key, held, prefix)
+  local info = M.mod_detail(ctx, key, held)
+  local lines = {}
+  if prefix then lines[#lines + 1] = prefix end
+  for _, l in ipairs(info.lines) do lines[#lines + 1] = l end
+  return M.join_tip(lines, 40, 240)
+end
+
+-- ---------------------------------------------------------------------------
+-- Now: rows filtered by category and by exact modifier, most important first
+-- ---------------------------------------------------------------------------
+function M.now_rows(catalog, core, lang, held, filter, fxkey)
+  local rows = {}
+  for key, h in pairs(held or {}) do
+    local e = h.entry
+    local cat = e.cat or "other"
+    local ok = (not filter or filter == "all" or filter == cat)
+    if ok and fxkey and fxkey ~= "all" and fxkey ~= key then ok = false end
+    if ok then
+      local imp, col = entry_rank(e, core)
+      local nm = M.nm(e, lang)
+      rows[#rows + 1] = {
+        key = key,
+        name = nm,
+        cname = M.colorize(nm, col),
+        col = col,
+        imp = imp,
+        fx_short = M.fx_summary(e.fx, core, lang, 2),
+        src_short = M.src_text(e, catalog, lang),
+        expires = h.expires,
+        permanent = h.expires == nil,
+        cat = cat,
+        entry = e,
+      }
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.permanent ~= b.permanent then return a.permanent end
+    if a.imp ~= b.imp then return a.imp < b.imp end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+  end)
+  return rows
+end
+
+function M.now_fx_options(catalog, core, lang, held, catfilter)
+  local rows = M.now_rows(catalog, core, lang, held, catfilter or "all", "all")
+  local out = {}
+  for _, r in ipairs(rows) do out[#out + 1] = { key = r.key, label = r.cname or r.name } end
+  return out
+end
+
+-- ---------------------------------------------------------------------------
+-- Pickers: the options behind every dropdown button
+-- ---------------------------------------------------------------------------
+function M.picker(pid, ctx, held, st)
+  local lang = ctx.lang
+  st = st or {}
+  local opts = {}
+  local title
+  if pid == "now_cat" then
+    title = "pick_t_cat"
+    for _, k in ipairs(M.CAT_FILTERS) do
+      opts[#opts + 1] = { key = k, label = M.t(lang, "cat_" .. k) }
+    end
+  elseif pid == "now_fx" then
+    title = "pick_t_fx"
+    opts[#opts + 1] = { key = "all", label = M.t(lang, "f_all") }
+    for _, o in ipairs(M.now_fx_options(ctx.catalog, ctx.core, lang, held, st.now_cat or "all")) do
+      opts[#opts + 1] = { key = o.key, label = o.label }
+    end
+  elseif pid == "b_pt" then
+    title = "pick_t_pt"
+    for _, k in ipairs(M.PT_FILTERS) do
+      opts[#opts + 1] = { key = k, label = M.t(lang, k == "all" and "pt_all" or ("pt_" .. k)) }
+    end
+  elseif pid == "b_kind" then
+    title = "pick_t_kind"
+    opts[#opts + 1] = { key = "all", label = M.t(lang, "kind_all") }
+    for _, k in ipairs(M.BROWSE_KINDS) do
+      opts[#opts + 1] = { key = k, label = M.t(lang, "bk_" .. k) }
+    end
+  elseif pid == "b_cat" then
+    title = "pick_t_cat"
+    for _, k in ipairs(M.CAT_FILTERS) do
+      opts[#opts + 1] = { key = k, label = M.t(lang, "cat_" .. k) }
+    end
+  elseif pid == "c_cont" then
+    title = "pick_t_cont"
+    opts[#opts + 1] = { key = "all", label = M.t(lang, "cont_all") }
+    for _, k in ipairs(M.CONTINENTS) do
+      opts[#opts + 1] = { key = k, label = M.cont_label(lang, k) }
+    end
+  elseif pid == "c_type" then
+    title = "pick_t_type"
+    for _, k in ipairs(M.CTYPE_FILTERS) do
+      opts[#opts + 1] = { key = k, label = M.ctype_label(lang, k) }
+    end
+  end
+  return { title = title and M.t(lang, title) or pid, opts = opts }
+end
+
+-- ---------------------------------------------------------------------------
+-- Route home: whole route, every modifier, with completion ticks
+-- ---------------------------------------------------------------------------
+function M.tag_perm_mods(tag, catalog, core, lang, idx, held)
+  local out, seen = {}, {}
+  local function add(pk, kind, srcname)
+    if not pk or seen[pk] then return end
+    local e = catalog.mods and catalog.mods[pk]
+    if not e then return end
+    seen[pk] = true
+    local imp, col = entry_rank(e, core)
+    local nm = M.nm(e, lang)
+    out[#out + 1] = {
+      key = pk, name = nm, cname = M.colorize(nm, col), col = col, imp = imp,
+      fx_short = M.fx_summary(e.fx, core, lang, 3), held = (held and held[pk] ~= nil) or false,
+      src_kind = kind, src = srcname,
+    }
+  end
+  for _, mk in ipairs(idx and idx.missions[tag] or {}) do
+    local me = catalog.missions[mk]
+    if me then
+      for _, pk in ipairs(me.perm or {}) do add(pk, "m", M.nm(me, lang)) end
+    end
+  end
+  for _, dk in ipairs(idx and idx.decisions[tag] or {}) do
+    local de = catalog.decisions[dk]
+    if de then
+      for _, pk in ipairs(de.perm or {}) do add(pk, "d", M.nm(de, lang)) end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.imp ~= b.imp then return a.imp < b.imp end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+  end)
+  return out
+end
+
+-- Best (lowest) rank among a tag's permanent rewards: used to sort stop lists.
+function M.tag_best_imp(tag, catalog, core, idx)
+  local best, bc = NO_RANK, nil
+  local function look(pk)
+    local e = catalog.mods and catalog.mods[pk]
+    if e then
+      local r, c = entry_rank(e, core)
+      if r < best then best, bc = r, c end
+    end
+  end
+  for _, mk in ipairs(idx and idx.missions[tag] or {}) do
+    local me = catalog.missions[mk]
+    if me then for _, pk in ipairs(me.perm or {}) do look(pk) end end
+  end
+  for _, dk in ipairs(idx and idx.decisions[tag] or {}) do
+    local de = catalog.decisions[dk]
+    if de then for _, pk in ipairs(de.perm or {}) do look(pk) end end
+  end
+  return best, bc
+end
+
+local function stop_status(lang, i, cur_idx, visited, tag)
+  local seen = (visited and visited[tag]) and true or false
+  local reached = seen or (cur_idx ~= nil and i <= cur_idx)
+  if cur_idx and i == cur_idx then return M.t(lang, "st_cur"), true end
+  if reached then return M.t(lang, "st_passed"), true end
+  if cur_idx and i == cur_idx + 1 then return M.t(lang, "st_next"), false end
+  if i == 1 and not cur_idx then return M.t(lang, "st_start"), false end
+  return M.t(lang, "st_later"), false
+end
+
+local function mark_of(done)
+  return done and M.colorize("✔", "G") or "○"
+end
+M.mark_of = mark_of
+
+function M.route_home_rows(route, ctx, idx, cur_tag, held, visited)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local tags = route.tags or {}
+  local cur_idx
+  for i, t in ipairs(tags) do if t == cur_tag then cur_idx = i end end
+  local rows, detail = {}, {}
+  local total, done = 0, 0
+  for i, t in ipairs(tags) do
+    local status, reached = stop_status(lang, i, cur_idx, visited, t)
+    local mods = M.tag_perm_mods(t, cat, core, lang, idx, held)
+    local nheld = 0
+    for _, m in ipairs(mods) do if m.held then nheld = nheld + 1 end end
+    total = total + #mods
+    done = done + nheld
+    local label = M.t(lang, "home_stop", i, M.tag_name(cat, t, lang), t)
+    rows[#rows + 1] = {
+      kind = "stop", mark = mark_of(reached), tag = t, idx = i,
+      name = label, cname = M.colorize(label, reached and "G" or nil),
+      fx = status, how = M.t(lang, "home_n_mods", #mods, nheld),
+      imp = 0, reached = reached,
+    }
+    detail[#detail + 1] = { stop = t, idx = i }
+    for _, m in ipairs(mods) do
+      rows[#rows + 1] = {
+        kind = "mod", mark = mark_of(m.held), tag = t,
+        name = m.name, cname = m.cname, fx = m.fx_short,
+        how = M.t(lang, m.src_kind == "m" and "src_m_short" or "src_d_short"),
+        key = m.key, imp = m.imp, held = m.held, src_kind = m.src_kind, src = m.src,
+      }
+      detail[#detail + 1] = { key = m.key, tag = t }
+    end
+  end
+  return rows, detail, { stops = #tags, total = total, done = done }
+end
+
+function M.custom_home_rows(custom, ctx, idx, cur_tag, held, visited)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local steps = custom and custom.steps or {}
+  local cur_idx
+  for i, st in ipairs(steps) do if st.tag == cur_tag then cur_idx = i end end
+  local rows, detail = {}, {}
+  local total, done = 0, 0
+  for i, st in ipairs(steps) do
+    local status, reached = stop_status(lang, i, cur_idx, visited, st.tag)
+    local keys = {}
+    for pk in pairs(st.mods or {}) do keys[#keys + 1] = pk end
+    local mods = {}
+    for _, pk in ipairs(keys) do
+      local e = cat.mods and cat.mods[pk]
+      if e then
+        local imp, col = entry_rank(e, core)
+        local nm = M.nm(e, lang)
+        mods[#mods + 1] = {
+          key = pk, name = nm, cname = M.colorize(nm, col), col = col, imp = imp,
+          fx_short = M.fx_summary(e.fx, core, lang, 3), held = (held and held[pk] ~= nil) or false,
+          src_kind = "m", src = "",
+        }
+      end
+    end
+    table.sort(mods, function(a, b)
+      if a.imp ~= b.imp then return a.imp < b.imp end
+      if a.name ~= b.name then return a.name < b.name end
+      return a.key < b.key
+    end)
+    local nheld = 0
+    for _, m in ipairs(mods) do if m.held then nheld = nheld + 1 end end
+    total = total + #mods
+    done = done + nheld
+    local tname = M.tag_name(cat, st.tag, lang)
+    local label
+    if #mods > 0 then
+      label = M.t(lang, "home_cstop", i, tname, st.tag, st.year, #mods)
+    else
+      label = M.t(lang, "home_cstop_none", i, tname, st.tag, st.year)
+    end
+    rows[#rows + 1] = {
+      kind = "stop", mark = mark_of(reached), tag = st.tag, idx = i,
+      name = label, cname = M.colorize(label, reached and "G" or nil),
+      fx = status, how = M.t(lang, "home_n_mods", #mods, nheld), imp = 0, reached = reached, year = st.year,
+    }
+    detail[#detail + 1] = { custom_stop = i }
+    for _, m in ipairs(mods) do
+      rows[#rows + 1] = {
+        kind = "mod", mark = mark_of(m.held), tag = st.tag,
+        name = m.name, cname = m.cname, fx = m.fx_short,
+        how = M.t(lang, "src_m_short"), key = m.key, imp = m.imp, held = m.held,
+      }
+      detail[#detail + 1] = { key = m.key, tag = st.tag }
+    end
+  end
+  return rows, detail, { stops = #steps, total = total, done = done }
+end
+
+function M.home_hint(lang, title, stats, custom)
+  if custom then
+    return M.t(lang, "home_sum_custom", stats.stops, stats.total, stats.done)
+  end
+  return M.t(lang, "home_sum", title, stats.stops, stats.total, stats.done)
+end
+
+-- A stop's full details (home page): formation requirements + its rewards.
+function M.home_stop_detail(tag, ctx, idx, held)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local lines = {}
+  local tn = cat.tags and cat.tags[tag] or {}
+  local bits = {}
+  if tn.cont then bits[#bits + 1] = M.cont_label(lang, tn.cont) end
+  bits[#bits + 1] = M.ctype_short(lang, tn)
+  lines[#lines + 1] = table.concat(bits, " · ")
+  if tn.egt == 1 then lines[#lines + 1] = M.t(lang, "egt_note") end
+  local form = M.pick_formable(cat, tag, nil)
+  if form then
+    lines[#lines + 1] = M.t(lang, "form_head", form[lang == "zh" and "zh" or "en"] or form.decision)
+    for _, l in ipairs(M.req_lines(form.req, cat, core, lang)) do lines[#lines + 1] = l end
+  else
+    lines[#lines + 1] = M.t(lang, "form_none")
+  end
+  local mods = M.tag_perm_mods(tag, cat, core, lang, idx, held)
+  if #mods > 0 then
+    lines[#lines + 1] = M.t(lang, "mis_head")
+    for _, m in ipairs(mods) do
+      local mark = m.held and " ✔" or ""
+      lines[#lines + 1] = "• " .. m.cname .. mark .. M.t(lang, "colon") .. m.fx_short
+    end
+  else
+    lines[#lines + 1] = M.t(lang, "mis_none")
+  end
+  return { title = M.tag_name(cat, tag, lang) .. " (" .. tag .. ")", lines = lines }
+end
+
+-- ---------------------------------------------------------------------------
+-- Custom route: filterable targets (continent x country type), importance order
+-- ---------------------------------------------------------------------------
+function M.custom_targets(from_tag, ctx, used, filter)
+  local cat, core, lang, idx = ctx.catalog, ctx.core, ctx.lang, ctx.idx
+  filter = filter or {}
+  local fcont, ftyp = filter.cont or "all", filter.typ or "all"
+  local out = {}
+  if not from_tag or from_tag == "" then return out end
+  local te = cat.tags and cat.tags[from_tag]
+  if te and te.egt == 1 then return out end
+  for tag, list in pairs(cat.formables or {}) do
+    if not (used and used[tag]) and list and #list > 0 then
+      local form = M.pick_formable(cat, tag, from_tag)
+      if form then
+        local req = form.req or {}
+        local nt = req.need_tags or {}
+        local ok = (#nt == 0)
+        if not ok then
+          for _, x in ipairs(nt) do if x == from_tag then ok = true end end
+        end
+        if ok then
+          local ti = cat.tags and cat.tags[tag] or {}
+          local init, egt = ti.init == 1, ti.egt == 1
+          if fcont ~= "all" and ti.cont ~= fcont then ok = false end
+          if ok and ftyp ~= "all" then
+            if ftyp == "init" then ok = init
+            elseif ftyp == "form" then ok = not init
+            elseif ftyp == "egt" then ok = egt
+            elseif ftyp == "other" then ok = (not init) and (not egt) and not (cat.formables and cat.formables[tag]) end
+          end
+          if ok then
+            local imp, col = NO_RANK, nil
+            if idx then imp, col = M.tag_best_imp(tag, cat, core, idx) end
+            local nm = M.tag_name(cat, tag, lang)
+            out[#out + 1] = {
+              tag = tag, name = nm, cname = M.colorize(nm, col), col = col, imp = imp,
+              egt = egt, init = init, cont = ti.cont, form = form, formable = true,
+              req_short = M.req_short(req, cat, core, lang, 2),
+            }
+          end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.imp ~= b.imp then return a.imp < b.imp end
+    if a.egt ~= b.egt then return not a.egt end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.tag < b.tag
+  end)
+  return out
+end
+
+function M.custom_target_tip(t, ctx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local lines = { t.name .. " (" .. t.tag .. ")" }
+  local bits = {}
+  if t.cont then bits[#bits + 1] = M.cont_label(lang, t.cont) end
+  bits[#bits + 1] = M.ctype_short(lang, t)
+  lines[#lines + 1] = table.concat(bits, " · ")
+  if t.form then
+    lines[#lines + 1] = M.t(lang, "form_head", t.form[lang == "zh" and "zh" or "en"] or t.form.decision)
+    for _, l in ipairs(M.req_lines(t.form.req, cat, core, lang)) do lines[#lines + 1] = l end
+  end
+  if t.egt then lines[#lines + 1] = M.t(lang, "egt_note") end
+  return M.join_tip(lines, 40, 240)
+end
+
+function M.custom_mod_pool(step, ctx, idx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local out, seen = {}, {}
+  local function add(pk, kind, srcname)
+    if not pk or seen[pk] then return end
+    local e = cat.mods and cat.mods[pk]
+    if not e then return end
+    seen[pk] = true
+    local imp, col = entry_rank(e, core)
+    local nm = M.nm(e, lang)
+    out[#out + 1] = {
+      key = pk, name = nm, cname = M.colorize(nm, col), col = col, imp = imp,
+      fx_short = M.fx_summary(e.fx, core, lang, 2), cat = e.cat or "other", kind = kind, src = srcname,
+    }
+  end
+  local tag = step and step.tag
+  if not tag then return out end
+  for _, mk in ipairs(idx and idx.missions[tag] or {}) do
+    local me = cat.missions[mk]
+    if me then
+      for _, pk in ipairs(me.perm or {}) do add(pk, "m", M.nm(me, lang)) end
+    end
+  end
+  for _, dk in ipairs(idx and idx.decisions[tag] or {}) do
+    local de = cat.decisions[dk]
+    if de then
+      for _, pk in ipairs(de.perm or {}) do add(pk, "d", M.nm(de, lang)) end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.imp ~= b.imp then return a.imp < b.imp end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+  end)
+  return out
+end
+
+-- Custom summary: no clipping; adds how many picked modifiers are already held.
+function M.custom_summary_text(custom, ctx, idx)
+  local cat, lang = ctx.catalog, ctx.lang
+  local s = M.custom_summary(custom, ctx, idx)
+  local lines = {}
+  lines[#lines + 1] = M.t(lang, "custom_sum_steps", s.n, s.total, s.unique)
+  local st, i = M.custom_step(custom)
+  if st then
+    lines[#lines + 1] = M.t(lang, "custom_sum_sel", i, M.tag_name(cat, st.tag, lang), st.tag, st.year)
+  end
+  if custom and custom.mode == "add" then
+    lines[#lines + 1] = M.t(lang, "custom_sum_addmode")
+  end
+  if s.fx_text ~= "" then
+    lines[#lines + 1] = M.t(lang, "custom_sum_fx", s.fx_text)
+  else
+    lines[#lines + 1] = M.t(lang, "custom_sum_none")
+  end
+  for _, w in ipairs(s.warns) do lines[#lines + 1] = w end
+  return table.concat(lines, "\n")
+end
+
+-- ---------------------------------------------------------------------------
+-- Browse: 3 independent filters (lifetime, source kind, category), importance order
+-- ---------------------------------------------------------------------------
+local function best_of_mods(catalog, core, perm)
+  local best, bc = NO_RANK, nil
+  for _, pk in ipairs(perm or {}) do
+    local e = catalog.mods and catalog.mods[pk]
+    local r, c = entry_rank(e, core)
+    if r < best then best, bc = r, c end
+  end
+  return best, bc
+end
+
+function M.browse_keys(ctx, filter)
+  local catalog, systems, core, lang = ctx.catalog, ctx.systems, ctx.core, ctx.lang
+  filter = filter or {}
+  local pt = filter.pt or "all"
+  local kindf = filter.kind or "all"
+  local catf = filter.cat or "all"
+  local out = {}
+  local function add(id, name, c, hp, ht, imp, col)
+    if catf ~= "all" and tostring(c or "other"):lower() ~= catf then return end
+    if pt == "perm" and not hp then return end
+    if pt == "timed" and not ht then return end
+    col = col or nil
+    out[#out + 1] = { id = id, name = name, imp = imp or NO_RANK, col = col, cname = M.colorize(name, col) }
+  end
+  local kinds = (kindf == "all") and M.BROWSE_KIND_ALL or { kindf }
+  for _, kind in ipairs(kinds) do
+    if kind == "mods" then
+      for key, e in pairs(catalog.mods or {}) do
+        local imp, col = entry_rank(e, core)
+        add("mod:" .. key, M.nm(e, lang), e.cat, true, false, imp, col)
+      end
+    elseif kind == "tmods" then
+      for key, e in pairs(catalog.tmods or {}) do
+        local imp, col = entry_rank(e, core)
+        add("tmod:" .. key, M.nm(e, lang), e.cat, false, true, imp, col)
+      end
+    elseif kind == "missions" then
+      for key, e in pairs(catalog.missions or {}) do
+        local imp, col = best_of_mods(catalog, core, e.perm)
+        add("mis:" .. key, M.nm(e, lang), e.cat, #(e.perm or {}) > 0, #(e.temp or {}) > 0, imp, col)
+      end
+    elseif kind == "decisions" then
+      for key, e in pairs(catalog.decisions or {}) do
+        local imp, col = best_of_mods(catalog, core, e.perm)
+        add("dec:" .. key, M.nm(e, lang), e.cat, #(e.perm or {}) > 0, #(e.temp or {}) > 0, imp, col)
+      end
+    elseif kind == "ideas" then
+      for gkey, g in pairs(systems.idea_groups or {}) do
+        local gn = M.nm(g, lang)
+        local imp0, col0 = M.fx_rank(g.bonus, core)
+        add("idea:" .. gkey .. "#0", gn .. " · " .. M.t(lang, "sk_ideabonus"), g.cat, true, false, imp0, col0)
+        for i, idea in ipairs(g.ideas or {}) do
+          local imp, col = M.fx_rank(idea.fx, core)
+          add("idea:" .. gkey .. "#" .. i, M.nm(idea, lang) .. " · " .. gn, g.cat, true, false, imp, col)
+        end
+      end
+    elseif kind == "policies" then
+      for key, e in pairs(systems.policies or {}) do
+        local imp, col = M.fx_rank(e.fx, core)
+        add("pol:" .. key, M.nm(e, lang), e.cat2, true, false, imp, col)
+      end
+    elseif kind == "reforms" then
+      for key, e in pairs(systems.reforms or {}) do
+        local imp, col = M.fx_rank(e.fx, core)
+        add("ref:" .. key, M.nm(e, lang), e.cat, true, false, imp, col)
+      end
+    elseif kind == "ages" then
+      for ak, a in pairs(systems.ages or {}) do
+        for bk, ab in pairs(a.abilities or {}) do
+          local imp, col = M.fx_rank(ab.fx, core)
+          add("age:" .. ak .. "#" .. bk, M.nm(ab, lang) .. " · " .. M.nm(a, lang), ab.cat, true, false, imp, col)
+        end
+      end
+    elseif kind == "privileges" then
+      for key, e in pairs(systems.privileges or {}) do
+        local imp, col = M.fx_rank(e.fx, core)
+        add("priv:" .. key, M.nm(e, lang), e.cat, true, false, imp, col)
+      end
+    elseif kind == "triggered" then
+      for key, e in pairs(systems.triggered or {}) do
+        local imp, col = M.fx_rank(e.fx, core)
+        add("trig:" .. key, M.nm(e, lang), e.cat, true, false, imp, col)
+      end
+    elseif kind == "monuments" then
+      for key, e in pairs(systems.monuments or {}) do
+        local best, bc = NO_RANK, nil
+        for _, tfx in pairs(e.tiers or {}) do
+          local r, c = M.fx_rank(tfx, core)
+          if r < best then best, bc = r, c end
+        end
+        add("mon:" .. key, M.nm(e, lang), e.cat, true, false, best, bc)
+      end
+    elseif kind == "ni" then
+      for tag, te in pairs(catalog.tags or {}) do
+        if te.ni then
+          local imp, col = te.nimp, te.ncol
+          if not imp then imp, col = M.fx_rank(te.ni, core) end
+          add("ni:" .. tag, M.nm(te, lang) .. " (" .. tag .. ")", te.nicat, true, false, imp, col)
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.imp ~= b.imp then return a.imp < b.imp end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.id < b.id
+  end)
+  return out
+end
+
+function M.browse_hint(lang, filter, n, page, pages)
+  local ptl = M.t(lang, filter.pt == "all" and "pt_all" or ("pt_" .. filter.pt))
+  local kl = filter.kind == "all" and M.t(lang, "kind_all") or M.t(lang, "bk_" .. filter.kind)
+  local cl = M.t(lang, "cat_" .. (filter.cat or "all"))
+  return M.t(lang, "browse_hint3", ptl, kl, cl, n, page, pages)
+end
+
+-- Colour of a browse row: same rule as the importance sort.
+local function row_col(id, ctx)
+  local cat, sys, core = ctx.catalog, ctx.systems, ctx.core
+  local kind, rest = tostring(id):match("^(%a+):(.+)$")
+  if kind == "mod" then
+    local e = cat.mods and cat.mods[rest]
+    local _, c = entry_rank(e, core); return c
+  elseif kind == "tmod" then
+    local e = cat.tmods and cat.tmods[rest]
+    local _, c = entry_rank(e, core); return c
+  elseif kind == "mis" then
+    local e = cat.missions and cat.missions[rest]
+    local _, c = best_of_mods(cat, core, e and e.perm); return c
+  elseif kind == "dec" then
+    local e = cat.decisions and cat.decisions[rest]
+    local _, c = best_of_mods(cat, core, e and e.perm); return c
+  elseif kind == "idea" then
+    local gkey, idxs = tostring(rest):match("^(.+)#(%d+)$")
+    local g = gkey and sys.idea_groups and sys.idea_groups[gkey]
+    if not g then return nil end
+    if tonumber(idxs) == 0 then local _, c = M.fx_rank(g.bonus, core); return c end
+    local idea = g.ideas and g.ideas[tonumber(idxs)]
+    local _, c = M.fx_rank(idea and idea.fx, core); return c
+  elseif kind == "pol" then
+    local e = sys.policies and sys.policies[rest]; local _, c = M.fx_rank(e and e.fx, core); return c
+  elseif kind == "ref" then
+    local e = sys.reforms and sys.reforms[rest]; local _, c = M.fx_rank(e and e.fx, core); return c
+  elseif kind == "age" then
+    local ak, bk = tostring(rest):match("^([^#]+)#(.+)$")
+    local a = ak and sys.ages and sys.ages[ak]
+    local ab = a and a.abilities and a.abilities[bk]
+    local _, c = M.fx_rank(ab and ab.fx, core); return c
+  elseif kind == "priv" then
+    local e = sys.privileges and sys.privileges[rest]; local _, c = M.fx_rank(e and e.fx, core); return c
+  elseif kind == "trig" then
+    local e = sys.triggered and sys.triggered[rest]; local _, c = M.fx_rank(e and e.fx, core); return c
+  elseif kind == "mon" then
+    local e = sys.monuments and sys.monuments[rest]
+    local best, bc = NO_RANK, nil
+    for _, tfx in pairs((e and e.tiers) or {}) do
+      local r, c = M.fx_rank(tfx, core)
+      if r < best then best, bc = r, c end
+    end
+    return bc
+  elseif kind == "ni" then
+    local te = cat.tags and cat.tags[rest]
+    if te then
+      if te.ncol then return te.ncol end
+      local _, c = M.fx_rank(te.ni, core); return c
+    end
+  end
+  return nil
+end
+
+local browse_row_base = M.browse_row
+function M.browse_row(id, ctx, held)
+  local r = browse_row_base(id, ctx, held)
+  local col = row_col(id, ctx)
+  r.col = col
+  r.cname = M.colorize(r.name, col)
+  local tl = {}
+  if r.detail and r.detail.title and r.detail.title ~= "?" then tl[#tl + 1] = r.detail.title end
+  for _, l in ipairs((r.detail and r.detail.lines) or {}) do tl[#tl + 1] = l end
+  if #tl > 0 then r.tip = M.join_tip(tl, 40, 260) end
+  return r
+end
+
+function M.route_tooltip(row, ctx, idx, cur_tag, held)
+  local info = M.route_detail(row, ctx.catalog, ctx.core, ctx.lang, idx, cur_tag, held)
+  return M.join_tip(info.lines, 40, 240)
 end
 
 return M

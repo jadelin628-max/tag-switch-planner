@@ -1,21 +1,20 @@
--- Tag Switch Planner (猴戏规划器): a read-only helper for EU4 1.37.5 tag switching.
+-- Tag Switch Planner (猴戏规划器) v0.2: a read-only helper for EU4 1.37.5 tag switching.
 --
 -- Three tabs:
---   Now    -- permanent / timed modifiers the country carries, with a category
---             filter; hover a row or press Details for effects and the exact
---             trigger conditions of its sources.
---   Route  -- community routes (verified for 1.37.5 end-game tag rules) and a
---             free-form custom planner that records stops, their year and the
---             permanent modifiers to pick up along the way.
---   Browse -- the whole 1.37.5 effect catalogue, filterable by category, with
---             effects and trigger conditions for every entry.
+--   Now    -- permanent / timed modifiers the country carries. Two dropdown
+--             filters (category, exact modifier); names are coloured with the
+--             modifier-tint mod's palette and listed most important first.
+--   Route  -- the route home page: a community monkey-business route or the
+--             custom route is applied to the home page, which lists every stop
+--             and every modifier with completion ticks (✔ done, ○ not yet).
+--             Community routes can be cycled and applied; the custom planner
+--             filters next stops by continent and country type (independent,
+--             combinable) and can be applied the same way.
+--   Browse -- the whole 1.37.5 catalogue with three independent dropdown
+--             filters (lifetime, source, category), most important first.
 --
--- The entry icon shows the number of modifiers that can be triggered right now
--- (missions / decisions the game reports as ready).
---
--- It only reads the game and shows advice: it never takes decisions, completes
--- missions or edits saves. Data: eu4-harmony/data/*.json (parsed from the
--- local 1.37.5 scripts). Logic: eu4-harmony/lua/core.lua.
+-- The entry icon shows the number of modifiers that can be triggered right now.
+-- It only reads the game and shows advice; Logic lives in eu4-harmony/lua/core.lua.
 
 local plan = require("core")
 
@@ -25,26 +24,40 @@ local L = "en"  -- data language: "zh" when the player language is Chinese
 local WIN = "planner"
 
 local TABS = { now = true, route = true, browse = true }
-local NOW_FILTERS = { "all", "mil", "eco", "adm", "dip", "other" }
-local FX_FILTERS = { "all", "mil", "eco", "adm", "dip", "other" }
-local BROWSE_PAGE = 10
+local BROWSE_PAGE = 12
+local PICK_PAGE = 10
 
-local NOW_FILTER_SET, FX_FILTER_SET, CAT_SET = {}, {}, {}
-for _, f in ipairs(NOW_FILTERS) do NOW_FILTER_SET[f] = true end
-for _, f in ipairs(FX_FILTERS) do FX_FILTER_SET[f] = true end
-for _, c in ipairs(plan.BROWSE_CATS) do CAT_SET[c] = true end
+local CAT_SET, KIND_SET, PT_SET, CONT_SET, CTYPE_SET, ROUTE_MODES = {}, {}, {}, {}, {}, {}
+for _, c in ipairs(plan.CAT_FILTERS) do CAT_SET[c] = true end
+for _, k in ipairs(plan.BROWSE_KINDS) do KIND_SET[k] = true end
+KIND_SET["all"] = true
+for _, k in ipairs(plan.PT_FILTERS) do PT_SET[k] = true end
+CONT_SET["all"] = true
+for _, c in ipairs(plan.CONTINENTS) do CONT_SET[c] = true end
+for _, c in ipairs(plan.CTYPE_FILTERS) do CTYPE_SET[c] = true end
+for _, m in ipairs({ "home", "community", "custom" }) do ROUTE_MODES[m] = true end
 
 -- Widgets that belong to each tab (visibility is toggled per render).
 local TAB_WIDGETS = {
-  now = { "nowf_all", "nowf_mil", "nowf_eco", "nowf_adm", "nowf_dip", "nowf_other",
-          "now_hint", "now_list", "now_stats" },
-  route = { "route_mode_comm", "route_mode_custom", "route_prev", "route_next", "route_hint", "route_list",
-            "c_hint", "c_add", "c_up", "c_down", "c_del", "c_ydec", "c_yinc", "c_reset",
-            "c_steps", "c_sum", "c_rtitle", "c_mod_list", "c_tag_list" },
-  browse = { "bcat_mods", "bcat_missions", "bcat_decisions", "bcat_ideas", "bcat_policies", "bcat_reforms",
-             "bcat_ages", "bcat_privileges", "bcat_triggered", "bcat_monuments", "bcat_ni", "bcat_tmods",
-             "bf_all", "bf_mil", "bf_eco", "bf_adm", "bf_dip", "bf_other",
-             "browse_prev", "browse_next", "browse_hint", "browse_list" },
+  now = { "nowf_cat", "nowf_fx", "now_hint", "now_list", "now_stats" },
+  route = { "route_home", "route_mode_comm", "route_mode_custom", "route_prev", "route_next", "route_apply",
+            "c_add", "c_up", "c_down", "c_del", "c_ydec", "c_yinc", "c_reset", "c_apply",
+            "route_hint", "route_list", "home_list",
+            "c_hint", "c_steps", "c_sum", "c_rtitle", "c_cont", "c_type", "c_mod_list", "c_tag_list" },
+  browse = { "b_pt", "b_kind", "b_cat", "browse_hint", "browse_list", "browse_prev", "browse_next" },
+}
+-- Widgets hidden while a dropdown overlay is open (the overlay takes their place).
+local PICK_HIDE = {
+  now = { "now_list", "now_stats" },
+  route = { "route_list", "home_list", "route_hint", "c_hint", "c_steps", "c_sum", "c_rtitle", "c_cont", "c_type",
+            "c_mod_list", "c_tag_list" },
+  browse = { "browse_list", "browse_hint" },
+}
+local PICK_WIDGETS = { "pick_title", "pick_list", "pick_prev", "pick_next", "pick_close" }
+
+local CONT_SHORT = {
+  zh = { europe = "欧洲", asia = "亚洲", africa = "非洲", north_america = "北美", south_america = "南美", oceania = "大洋洲" },
+  en = { europe = "Europe", asia = "Asia", africa = "Africa", north_america = "N. America", south_america = "S. America", oceania = "Oceania" },
 }
 
 -- ---------------------------------------------------------------------------
@@ -84,7 +97,7 @@ local function cur_lang()
 end
 
 local function ctx()
-  return { catalog = D.catalog, systems = D.systems, core = D.core, lang = L }
+  return { catalog = D.catalog, systems = D.systems, core = D.core, lang = L, idx = D.tag_index }
 end
 
 -- ---------------------------------------------------------------------------
@@ -121,6 +134,15 @@ local function read_lists(game)
   return missions, decisions, live_m, live_d
 end
 
+local function fresh_browse(b)
+  b = type(b) == "table" and b or {}
+  if not PT_SET[b.pt] then b.pt = "all" end
+  if not KIND_SET[b.kind] then b.kind = "all" end
+  if not CAT_SET[b.cat] then b.cat = "all" end
+  b.page = math.max(1, math.floor(tonumber(b.page) or 1))
+  return { pt = b.pt, kind = b.kind, cat = b.cat, page = b.page }
+end
+
 local function refresh(game)
   local d = load_data()
   if not d then return end
@@ -141,18 +163,28 @@ local function refresh(game)
   else
     custom = plan.custom_init(nil, tag)
   end
+  local visited = (prev and prev.visited) or {}
+  visited[tag] = true
+  local now_fx = (prev and prev.now_fx) or "all"
+  if now_fx ~= "all" and not (d.catalog.mods and d.catalog.mods[now_fx]) then now_fx = "all" end
   S = {
     tag = tag, date = sess.date, country = country,
     values = values, held = plan.held_map(d.catalog, country.named_modifiers),
     missions = missions, decisions = decisions, live_m = live_m, live_d = live_d,
+    visited = visited,
     tab = (prev and TABS[prev.tab] and prev.tab) or "now",
-    now_filter = (prev and NOW_FILTER_SET[prev.now_filter] and prev.now_filter) or "all",
-    route_mode = (prev and (prev.route_mode == "custom" or prev.route_mode == "community") and prev.route_mode) or "community",
+    now_cat = (prev and CAT_SET[prev.now_cat] and prev.now_cat) or "all",
+    now_fx = now_fx,
+    route_mode = (prev and ROUTE_MODES[prev.route_mode] and prev.route_mode) or "home",
     route_idx = (prev and prev.route_idx) or 1,
-    browse = (prev and prev.browse) or { cat = "mods", fxcat = "all", page = 1 },
+    active = prev and prev.active or nil,
+    c_cont = (prev and CONT_SET[prev.c_cont] and prev.c_cont) or "all",
+    c_type = (prev and CTYPE_SET[prev.c_type] and prev.c_type) or "all",
+    browse = fresh_browse(prev and prev.browse),
     custom = custom,
+    pick = nil,
     pool = {}, targets = {},
-    detail = { now = {}, route = {}, browse = {} },
+    detail = { now = {}, route = {}, home = {}, browse = {} },
   }
 end
 
@@ -174,8 +206,83 @@ end
 -- ---------------------------------------------------------------------------
 -- Drawing the window
 -- ---------------------------------------------------------------------------
-local render_now, render_route, render_browse
-local render_route_custom
+local render_now, render_route, render_browse, render_route_home, render_route_custom, render_picker
+
+local function picker_state()
+  return { now_cat = S.now_cat, c_cont = S.c_cont, c_type = S.c_type }
+end
+
+local function picker_current(id)
+  local c = ctx()
+  if id == "now_cat" then return plan.t(L, "cat_" .. S.now_cat) end
+  if id == "now_fx" then
+    if S.now_fx ~= "all" then
+      local e = D.catalog.mods[S.now_fx]
+      if e then return plan.colorize(plan.nm(e, L), e.col) end
+    end
+    return plan.t(L, "f_all")
+  end
+  if id == "b_pt" then return plan.t(L, S.browse.pt == "all" and "pt_all" or ("pt_" .. S.browse.pt)) end
+  if id == "b_kind" then return S.browse.kind == "all" and plan.t(L, "kind_all") or plan.t(L, "bk_" .. S.browse.kind) end
+  if id == "b_cat" then return plan.t(L, "cat_" .. S.browse.cat) end
+  if id == "c_cont" then return plan.cont_label(L, S.c_cont) end
+  if id == "c_type" then return plan.ctype_label(L, S.c_type) end
+  return ""
+end
+
+local function picker_info()
+  local p = S.pick
+  if not p then return nil end
+  return plan.picker(p.id, ctx(), S.held, picker_state())
+end
+
+local function picker_pages(info)
+  return math.max(1, math.ceil(#(info and info.opts or {}) / PICK_PAGE))
+end
+
+local function picker_clamp()
+  local p = S.pick
+  if not p then return nil end
+  local pages = picker_pages(picker_info())
+  local page = math.floor(tonumber(p.page) or 1)
+  if page < 1 then page = 1 end
+  if page > pages then page = pages end
+  p.page = page
+  return p
+end
+
+local function picker_apply(p, opt)
+  local id = p.id
+  if id == "now_cat" then S.now_cat = opt.key
+  elseif id == "now_fx" then S.now_fx = opt.key
+  elseif id == "b_pt" then S.browse.pt = opt.key; S.browse.page = 1
+  elseif id == "b_kind" then S.browse.kind = opt.key; S.browse.page = 1
+  elseif id == "b_cat" then S.browse.cat = opt.key; S.browse.page = 1
+  elseif id == "c_cont" then S.c_cont = opt.key
+  elseif id == "c_type" then S.c_type = opt.key
+  end
+  S.pick = nil
+end
+
+render_picker = function(win)
+  local p = picker_clamp()
+  local info = picker_info()
+  local opts = info.opts or {}
+  local pages = picker_pages(info)
+  local page = p.page
+  win.pick_title.text = { text = plan.t(L, "pick_title", info.title, page, pages, picker_current(p.id)) }
+  local rows = {}
+  local from = (page - 1) * PICK_PAGE
+  for i = 1, PICK_PAGE do
+    local o = opts[from + i]
+    if not o then break end
+    rows[i] = { nm = { text = o.label }, pick_opt = true }
+  end
+  if #opts == 0 then win.pick_title.text = { text = info.title .. " ｜ " .. plan.t(L, "pick_empty") } end
+  win.pick_list.rows = rows
+  win.pick_prev.enabled = pages > 1
+  win.pick_next.enabled = pages > 1
+end
 
 local function render(game)
   if not S or not D then return end
@@ -198,25 +305,33 @@ local function render(game)
     win.head.text = { text = plan.t(L, "hdr_browse") }
     render_browse(game, win)
   end
+  -- the dropdown overlay covers part of the active tab
+  local picking = S.pick ~= nil
+  for _, nm in ipairs(PICK_WIDGETS) do win[nm].visible = picking end
+  if picking then
+    for _, nm in ipairs(PICK_HIDE[S.tab] or {}) do win[nm].visible = false end
+    render_picker(win)
+  end
   update_entry(game)
 end
 
 render_now = function(game, win)
-  local filter = S.now_filter
-  if not NOW_FILTER_SET[filter] then filter = "all"; S.now_filter = filter end
-  for _, f in ipairs(NOW_FILTERS) do
-    win["nowf_" .. f].enabled = (f ~= filter)
+  if not CAT_SET[S.now_cat] then S.now_cat = "all" end
+  local fxlabel
+  if S.now_fx ~= "all" then
+    local e = D.catalog.mods[S.now_fx]
+    if e then fxlabel = plan.colorize(plan.nm(e, L), e.col) else S.now_fx = "all" end
   end
-  local rows = plan.now_rows(D.catalog, D.core, L, S.held, filter)
+  if not fxlabel then fxlabel = plan.t(L, "f_all") end
+  local rows = plan.now_rows(D.catalog, D.core, L, S.held, S.now_cat, S.now_fx)
   local perm, timed = plan.held_counts(S.held)
-  local flabel = plan.t(L, "cat_" .. filter)
-  local hint = plan.t(L, "now_sum_f", perm, timed, flabel, #rows)
+  local hint = plan.t(L, "now_sum_ff", perm, timed, plan.t(L, "cat_" .. S.now_cat), fxlabel, #rows)
   if #rows == 0 then hint = hint .. "\n" .. plan.t(L, "now_empty_f") end
   win.now_hint.text = { text = hint }
   local c = ctx()
   local wrows, detail = {}, {}
   for i, r in ipairs(rows) do
-    local nm = r.name
+    local nm = r.cname or r.name
     if not r.permanent then nm = plan.t(L, "timed_short") .. " " .. nm end
     local prefix = r.permanent and plan.t(L, "perm") or plan.t(L, "timed", plan.fmt_date(r.expires))
     local tip = plan.mod_tooltip(c, r.key, S.held, prefix)
@@ -238,16 +353,27 @@ render_now = function(game, win)
 end
 
 render_route = function(game, win)
-  local custom_mode = (S.route_mode == "custom")
-  win.route_mode_comm.enabled = custom_mode
+  local mode = S.route_mode
+  if not ROUTE_MODES[mode] then mode = "home"; S.route_mode = mode end
+  local comm_mode = (mode == "community")
+  local custom_mode = (mode == "custom")
+  win.route_home.enabled = (mode ~= "home")
+  win.route_mode_comm.enabled = not comm_mode
   win.route_mode_custom.enabled = not custom_mode
-  local comm_widgets = { "route_prev", "route_next", "route_hint", "route_list" }
-  local custom_widgets = { "c_hint", "c_add", "c_up", "c_down", "c_del", "c_ydec", "c_yinc", "c_reset",
-                           "c_steps", "c_sum", "c_rtitle" }
-  for _, nm in ipairs(comm_widgets) do win[nm].visible = not custom_mode end
-  for _, nm in ipairs(custom_widgets) do win[nm].visible = custom_mode end
+  for _, nm in ipairs({ "route_prev", "route_next", "route_apply" }) do win[nm].visible = comm_mode end
+  for _, nm in ipairs({ "c_add", "c_up", "c_down", "c_del", "c_ydec", "c_yinc", "c_reset", "c_apply",
+                        "c_hint", "c_steps", "c_sum", "c_rtitle" }) do win[nm].visible = custom_mode end
+  win.route_hint.visible = not custom_mode
+  win.route_list.visible = comm_mode
+  win.home_list.visible = (mode == "home")
   win.c_mod_list.visible = custom_mode and S.custom.mode == "mods"
   win.c_tag_list.visible = custom_mode and S.custom.mode == "add"
+  win.c_cont.visible = custom_mode and S.custom.mode == "add"
+  win.c_type.visible = custom_mode and S.custom.mode == "add"
+  if mode == "home" then
+    render_route_home(game, win)
+    return
+  end
   if custom_mode then
     render_route_custom(game, win)
     return
@@ -262,15 +388,17 @@ render_route = function(game, win)
   S.route_idx = ((S.route_idx - 1) % #routes) + 1
   local route = routes[S.route_idx]
   local rows = plan.route_rows(route, D.catalog, D.core, L, S.tag, D.tag_index)
-  win.route_hint.text = { text = plan.route_hint_full(L, route, D.tag_index) }
+  local nm, nd = plan.route_reward_counts(route, D.tag_index)
+  win.route_hint.text = { text = plan.nm(route, L) .. "\n" .. plan.t(L, "route_sum", #(route.tags or {}), nm, nd) }
+  win.route_hint.tooltip = { text = route[L == "zh" and "note_zh" or "note_en"] or "" }
   local c = ctx()
   local wrows, detail = {}, {}
   for i, r in ipairs(rows) do
-    local nm = r.name
-    if r.tag and r.tag ~= "" then nm = nm .. " " .. r.tag end
+    local name = r.name
+    if r.tag and r.tag ~= "" then name = name .. " " .. r.tag end
     local tip = plan.route_tooltip(r, c, D.tag_index, S.tag, S.held)
     wrows[i] = {
-      nm = { text = nm, tooltip = { text = tip } },
+      nm = { text = name, tooltip = { text = tip } },
       bench = { text = r.bench, tooltip = { text = tip } },
       req = { text = r.req_short, tooltip = { text = tip } },
       st = { text = r.status, tooltip = { text = tip } },
@@ -282,13 +410,69 @@ render_route = function(game, win)
   S.detail.route = detail
 end
 
+render_route_home = function(game, win)
+  local active = S.active
+  if not active then
+    win.route_hint.text = { text = plan.t(L, "home_empty") }
+    win.route_hint.tooltip = nil
+    win.home_list.rows = {}
+    S.detail.home = {}
+    return
+  end
+  local c = ctx()
+  local rows, detail, stats, note, title
+  if active.kind == "community" then
+    local routes = D.core.routes or {}
+    local route, ridx
+    for i, r in ipairs(routes) do if r.id == active.id then route = r; ridx = i end end
+    if not route then
+      S.active = nil
+      win.route_hint.text = { text = plan.t(L, "home_empty") }
+      win.route_hint.tooltip = nil
+      win.home_list.rows = {}
+      S.detail.home = {}
+      return
+    end
+    S.route_idx = ridx
+    rows, detail, stats = plan.route_home_rows(route, c, D.tag_index, S.tag, S.held, S.visited)
+    title = plan.nm(route, L)
+    note = route[L == "zh" and "note_zh" or "note_en"] or ""
+    win.route_hint.text = { text = plan.home_hint(L, title, stats) }
+    win.route_hint.tooltip = { text = note }
+  else
+    rows, detail, stats = plan.custom_home_rows(S.custom, c, D.tag_index, S.tag, S.held, S.visited)
+    local hint = plan.home_hint(L, "", stats, true)
+    if stats.total == 0 then hint = hint .. "\n" .. plan.t(L, "custom_home_none") end
+    win.route_hint.text = { text = hint }
+    win.route_hint.tooltip = nil
+  end
+  local wrows = {}
+  for i, r in ipairs(rows) do
+    local tip
+    if r.kind == "stop" then
+      local info = plan.home_stop_detail(r.tag, c, D.tag_index, S.held)
+      tip = plan.join_tip(info.lines, 40, 240)
+    else
+      tip = plan.mod_tooltip(c, r.key, S.held)
+    end
+    wrows[i] = {
+      st = { text = r.mark, tooltip = { text = tip } },
+      nm = { text = r.cname or r.name, tooltip = { text = tip } },
+      fx = { text = r.fx or "", tooltip = { text = tip } },
+      how = { text = r.how or "", tooltip = { text = tip } },
+      detail_home = true,
+    }
+  end
+  win.home_list.rows = wrows
+  S.detail.home = detail
+end
+
 render_route_custom = function(game, win)
   local c = ctx()
   local custom = S.custom
   local cat = D.catalog
   local step, sel = plan.custom_step(custom)
   local nsteps = #custom.steps
-  -- operation buttons
   win.c_up.enabled = step ~= nil and sel > 1
   win.c_down.enabled = step ~= nil and sel < nsteps
   win.c_del.enabled = step ~= nil
@@ -296,6 +480,8 @@ render_route_custom = function(game, win)
   win.c_yinc.enabled = step ~= nil
   win.c_add.enabled = true
   win.c_reset.enabled = true
+  win.c_apply.enabled = nsteps > 0
+  -- filter buttons
   -- hint
   local hint
   if not step then
@@ -317,7 +503,6 @@ render_route_custom = function(game, win)
     }
   end
   win.c_steps.rows = srows
-  -- summary panel (the side window: total stops / picked modifiers / effects)
   win.c_sum.text = { text = plan.custom_summary_text(custom, c, D.tag_index) }
   -- right panel
   S.pool, S.targets = {}, {}
@@ -328,16 +513,20 @@ render_route_custom = function(game, win)
     return
   end
   if custom.mode == "add" then
-    local targets = plan.custom_targets(step.tag, c, plan.custom_used(custom))
+    local filter = { cont = S.c_cont, typ = S.c_type }
+    local targets = plan.custom_targets(step.tag, c, plan.custom_used(custom), filter)
     S.targets = targets
-    local title = plan.t(L, "custom_right_add", nsteps, plan.tag_name(cat, step.tag, L))
-    if #targets == 0 then title = title .. "\n" .. plan.t(L, "custom_no_targets") end
+    local title = plan.t(L, "custom_right_add_f", nsteps, plan.tag_name(cat, step.tag, L),
+      plan.cont_label(L, S.c_cont), plan.ctype_label(L, S.c_type))
+    if #targets == 0 then title = title .. "\n" .. plan.t(L, "custom_no_targets_f") end
     win.c_rtitle.text = { text = title }
     local trows = {}
     for i, t in ipairs(targets) do
       local tip = plan.custom_target_tip(t, c)
+      local meta = (CONT_SHORT[L] and t.cont and CONT_SHORT[L][t.cont] or "—") .. " · " .. plan.ctype_short(L, t)
       trows[i] = {
-        nm = { text = t.name .. " (" .. t.tag .. ")", tooltip = { text = tip } },
+        nm = { text = (t.cname or t.name) .. " (" .. t.tag .. ")", tooltip = { text = tip } },
+        meta = { text = meta, tooltip = { text = tip } },
         req = { text = t.req_short, tooltip = { text = tip } },
         c_tag_pick = true,
       }
@@ -355,8 +544,8 @@ render_route_custom = function(game, win)
       local chosen = step.mods and step.mods[m.key]
       local tip = plan.mod_tooltip(c, m.key, S.held, m.name)
       mrows[i] = {
-        sel = { text = chosen and "✔" or "" },
-        nm = { text = m.name, tooltip = { text = tip } },
+        sel = { text = chosen and plan.colorize("✔", "G") or "" },
+        nm = { text = m.cname or m.name, tooltip = { text = tip } },
         fx = { text = m.fx_short, tooltip = { text = tip } },
         c_mod_pick = true,
       }
@@ -368,27 +557,17 @@ end
 
 render_browse = function(game, win)
   local b = S.browse
-  if not CAT_SET[b.cat] then b.cat = "mods" end
-  if not FX_FILTER_SET[b.fxcat] then b.fxcat = "all" end
-  for _, cid in ipairs(plan.BROWSE_CATS) do
-    win["bcat_" .. cid].enabled = (cid ~= b.cat)
-  end
-  for _, f in ipairs(FX_FILTERS) do
-    win["bf_" .. f].enabled = (f ~= b.fxcat)
-  end
-  local keys = plan.browse_keys(D.catalog, D.systems, b.cat, b.fxcat, L)
+  local c = ctx()
+  local keys = plan.browse_keys(c, b)
   local n = #keys
   local pages = math.max(1, math.ceil(n / BROWSE_PAGE))
   local page = math.floor(tonumber(b.page) or 1)
   if page < 1 then page = 1 end
   if page > pages then page = pages end
   b.page = page
-  local label = plan.browse_cat_label(L, b.cat)
-  local flabel = plan.t(L, "cat_" .. b.fxcat)
-  local hint = plan.t(L, "browse_hint", label, flabel, n, page, pages)
+  local hint = plan.browse_hint(L, b, n, page, pages)
   if n == 0 then hint = hint .. "\n" .. plan.t(L, "browse_empty") end
   win.browse_hint.text = { text = hint }
-  local c = ctx()
   local wrows, detail = {}, {}
   local from = (page - 1) * BROWSE_PAGE
   for i = 1, BROWSE_PAGE do
@@ -396,7 +575,7 @@ render_browse = function(game, win)
     if not k then break end
     local r = plan.browse_row(k.id, c, S.held)
     wrows[i] = {
-      nm = { text = r.name, tooltip = { text = r.tip } },
+      nm = { text = r.cname or r.name, tooltip = { text = r.tip } },
       fx = { text = r.fx_text, tooltip = { text = r.tip } },
       how = { text = r.how_text, tooltip = { text = r.tip } },
       detail_browse = true,
@@ -421,8 +600,44 @@ local function show_detail(game, info)
 end
 
 local function browse_total()
-  local b = S.browse
-  return #plan.browse_keys(D.catalog, D.systems, b.cat, b.fxcat, L)
+  return #plan.browse_keys(ctx(), S.browse)
+end
+
+local function custom_stop_detail(i)
+  local st = S.custom.steps[i]
+  if not st then return nil end
+  local c = ctx()
+  local cat, core = D.catalog, D.core
+  local lines = {}
+  lines[#lines + 1] = plan.t(L, "custom_step_fmt", "", i, plan.tag_name(cat, st.tag, L), st.tag, st.year, 0)
+  if i > 1 then
+    local prev = S.custom.steps[i - 1]
+    local form = plan.pick_formable(cat, st.tag, prev.tag)
+    lines[#lines + 1] = plan.t(L, "custom_step_tip_req", plan.tag_name(cat, prev.tag, L))
+    if form then
+      lines[#lines + 1] = plan.t(L, "form_head", form[L == "zh" and "zh" or "en"] or form.decision)
+      for _, l in ipairs(plan.req_lines(form.req, cat, core, L)) do lines[#lines + 1] = l end
+    else
+      lines[#lines + 1] = "• " .. plan.t(L, "form_none")
+    end
+  else
+    lines[#lines + 1] = plan.t(L, "custom_step_tip_none")
+  end
+  local keys = {}
+  for pk in pairs(st.mods or {}) do keys[#keys + 1] = pk end
+  table.sort(keys)
+  if #keys > 0 then
+    lines[#lines + 1] = plan.t(L, "custom_step_tip_mods", #keys)
+    for _, pk in ipairs(keys) do
+      local e = cat.mods[pk]
+      local nm = e and plan.colorize(plan.nm(e, L), e.col) or pk
+      lines[#lines + 1] = "• " .. nm .. plan.t(L, "colon") .. plan.fx_summary(e and e.fx, core, L, 4)
+        .. ((S.held[pk] and (" " .. plan.colorize("✔", "G"))) or "")
+    end
+  else
+    lines[#lines + 1] = plan.t(L, "custom_step_tip_nomod")
+  end
+  return { title = plan.tag_name(cat, st.tag, L) .. " (" .. st.tag .. ")", lines = lines }
 end
 
 local function on_button(game, name, click)
@@ -440,6 +655,38 @@ local function on_button(game, name, click)
   end
   if not D then load_data() end
   if not D then return end
+
+  -- dropdown overlay
+  if action == "pick_close" then
+    S.pick = nil
+    render(game)
+    return
+  end
+  if action == "pick_prev" or action == "pick_next" then
+    local p = S.pick
+    if p then
+      local pages = picker_pages(picker_info())
+      local step = action == "pick_next" and 1 or -1
+      local page = math.floor(tonumber(p.page) or 1)
+      p.page = ((math.max(1, page) - 1 + step) % pages) + 1
+      render(game)
+    end
+    return
+  end
+  if action == "pick_opt" then
+    local p = S.pick
+    if p then
+      local info = picker_info()
+      local idx = ((p.page or 1) - 1) * PICK_PAGE + row
+      local o = info and info.opts and info.opts[idx]
+      if o then picker_apply(p, o) end
+      render(game)
+    end
+    return
+  end
+  -- any other click closes an open dropdown
+  if S.pick then S.pick = nil end
+
   if action == "tab_now" or action == "tab_route" or action == "tab_browse" then
     local t = action:sub(5)
     if TABS[t] then
@@ -448,20 +695,17 @@ local function on_button(game, name, click)
     end
     return
   end
-  -- Now tab: category filter
-  local nf = action:match("^nowf_(.+)$")
-  if nf then
-    if NOW_FILTER_SET[nf] then
-      S.now_filter = nf
-      S.tab = "now"
-      render(game)
-    end
+  -- Now dropdowns
+  if action == "nowf_cat" or action == "nowf_fx" then
+    S.tab = "now"
+    S.pick = { id = action == "nowf_cat" and "now_cat" or "now_fx", page = 1 }
+    render(game)
     return
   end
-  -- Route tab: mode toggle
-  if action == "route_mode_comm" or action == "route_mode_custom" then
-    S.tab = "route"
-    S.route_mode = action == "route_mode_custom" and "custom" or "community"
+  -- Route: mode switch / apply to home
+  if action == "route_home" or action == "route_mode_comm" or action == "route_mode_custom" then
+    S.route_mode = (action == "route_home" and "home") or (action == "route_mode_comm" and "community") or "custom"
+    S.pick = nil
     if S.route_mode == "custom" then plan.custom_init(S.custom, S.tag) end
     render(game)
     return
@@ -477,7 +721,31 @@ local function on_button(game, name, click)
     end
     return
   end
-  -- Route tab: custom planner operations
+  if action == "route_apply" then
+    local routes = D.core.routes or {}
+    if #routes > 0 then
+      local i = ((S.route_idx - 1) % #routes) + 1
+      S.route_idx = i
+      S.active = { kind = "community", id = routes[i].id }
+      S.route_mode = "home"
+      render(game)
+    end
+    return
+  end
+  if action == "c_apply" then
+    S.active = { kind = "custom" }
+    S.route_mode = "home"
+    render(game)
+    return
+  end
+  if action == "c_cont" or action == "c_type" then
+    S.tab = "route"
+    S.route_mode = "custom"
+    S.custom.mode = "add"
+    S.pick = { id = action == "c_cont" and "c_cont" or "c_type", page = 1 }
+    render(game)
+    return
+  end
   if action == "c_add" then
     S.tab = "route"
     S.route_mode = "custom"
@@ -531,25 +799,11 @@ local function on_button(game, name, click)
     end
     return
   end
-  -- Browse tab: category, effect filter, paging
-  local bc = action:match("^bcat_(.+)$")
-  if bc then
-    if CAT_SET[bc] then
-      S.browse.cat = bc
-      S.browse.page = 1
-      S.tab = "browse"
-      render(game)
-    end
-    return
-  end
-  local bf = action:match("^bf_(.+)$")
-  if bf then
-    if FX_FILTER_SET[bf] then
-      S.browse.fxcat = bf
-      S.browse.page = 1
-      S.tab = "browse"
-      render(game)
-    end
+  -- Browse: three dropdowns and paging
+  if action == "b_pt" or action == "b_kind" or action == "b_cat" then
+    S.tab = "browse"
+    S.pick = { id = action, page = 1 }
+    render(game)
     return
   end
   if action == "browse_prev" or action == "browse_next" then
@@ -565,6 +819,18 @@ local function on_button(game, name, click)
   if action == "detail_now" or action == "detail_route" or action == "detail_browse" then
     local info = S.detail[S.tab] and S.detail[S.tab][row]
     show_detail(game, info)
+    return
+  end
+  if action == "detail_home" then
+    local info = S.detail.home and S.detail.home[row]
+    if not info then return end
+    if info.key then
+      show_detail(game, plan.now_detail({ key = info.key, permanent = true }, D.catalog, D.core, L, S.held))
+    elseif info.stop then
+      show_detail(game, plan.home_stop_detail(info.stop, ctx(), D.tag_index, S.held))
+    elseif info.custom_stop then
+      show_detail(game, custom_stop_detail(info.custom_stop))
+    end
   end
 end
 
@@ -577,16 +843,51 @@ end
 
 local function restore(saved)
   if type(saved) ~= "table" then return end
-  if saved.v ~= 1 and saved.v ~= 2 then return end
+  if saved.v ~= 1 and saved.v ~= 2 and saved.v ~= 3 then return end
+  if not S then return end
   if type(saved.tab) == "string" and TABS[saved.tab] then S.tab = saved.tab end
   if type(saved.route) == "number" and saved.route >= 1 then S.route_idx = math.floor(saved.route) end
-  if saved.v ~= 2 then return end
-  if type(saved.now_filter) == "string" and NOW_FILTER_SET[saved.now_filter] then S.now_filter = saved.now_filter end
-  if saved.route_mode == "custom" or saved.route_mode == "community" then S.route_mode = saved.route_mode end
+  -- v1: a route index on the route tab means the old list view -> community routes
+  if saved.v == 1 then
+    if saved.tab == "route" then S.route_mode = "community" end
+    return
+  end
+  if type(saved.now_cat) == "string" and CAT_SET[saved.now_cat] then S.now_cat = saved.now_cat end
+  -- v2 saved the Now category filter as now_filter
+  if type(saved.now_filter) == "string" and CAT_SET[saved.now_filter] then S.now_cat = saved.now_filter end
+  if type(saved.now_fx) == "string" then
+    if saved.now_fx == "all" or (D and D.catalog.mods and D.catalog.mods[saved.now_fx]) then S.now_fx = saved.now_fx end
+  end
+  if ROUTE_MODES[saved.route_mode or ""] then S.route_mode = saved.route_mode end
   if type(saved.browse) == "table" then
-    if type(saved.browse.cat) == "string" and CAT_SET[saved.browse.cat] then S.browse.cat = saved.browse.cat end
-    if type(saved.browse.fxcat) == "string" and FX_FILTER_SET[saved.browse.fxcat] then S.browse.fxcat = saved.browse.fxcat end
-    if type(saved.browse.page) == "number" and saved.browse.page >= 1 then S.browse.page = math.floor(saved.browse.page) end
+    local sb = saved.browse
+    if PT_SET[sb.pt or ""] then S.browse.pt = sb.pt end
+    if KIND_SET[sb.kind or ""] then S.browse.kind = sb.kind end
+    if CAT_SET[sb.cat or ""] then S.browse.cat = sb.cat end
+    -- v2 saved the browse category as one of the 12 catalogue categories
+    if type(sb.cat) == "string" and not CAT_SET[sb.cat] then
+      if sb.cat == "mods" then S.browse.pt = "perm"; S.browse.kind = "all"
+      elseif sb.cat == "tmods" then S.browse.pt = "timed"; S.browse.kind = "all"
+      elseif KIND_SET[sb.cat] then S.browse.kind = sb.cat end
+    end
+    if type(sb.fxcat) == "string" and CAT_SET[sb.fxcat] and S.browse.cat == "all" then S.browse.cat = sb.fxcat end
+    if type(sb.page) == "number" and sb.page >= 1 then S.browse.page = math.floor(sb.page) end
+  end
+  if type(saved.c_cont) == "string" and CONT_SET[saved.c_cont] then S.c_cont = saved.c_cont end
+  if type(saved.c_type) == "string" and CTYPE_SET[saved.c_type] then S.c_type = saved.c_type end
+  if type(saved.visited) == "table" then
+    for _, t in ipairs(saved.visited) do
+      if type(t) == "string" then S.visited[t] = true end
+    end
+  end
+  if type(saved.active) == "table" then
+    if saved.active.kind == "custom" then
+      S.active = { kind = "custom" }
+    elseif saved.active.kind == "community" and type(saved.active.id) == "string" and D then
+      for _, r in ipairs(D.core.routes or {}) do
+        if r.id == saved.active.id then S.active = { kind = "community", id = r.id } end
+      end
+    end
   end
   local sc = saved.custom
   if type(sc) == "table" and type(sc.steps) == "table" and #sc.steps > 0 then
@@ -618,6 +919,9 @@ local function on_session(game, saved)
   refresh(game)
   if not S then return end
   restore(saved)
+  if S.active and S.active.kind == "community" and S.route_mode == "home" then
+    -- keep the applied community route in sync with the route list index
+  end
   render(game)
 end
 
@@ -643,10 +947,27 @@ local function save_data(game)
     table.sort(mods)
     steps[i] = { tag = st.tag, year = st.year, mods = mods }
   end
+  local visited = {}
+  for t, v in pairs(S.visited or {}) do
+    if v then visited[#visited + 1] = t end
+  end
+  table.sort(visited)
+  local active
+  if S.active then
+    if S.active.kind == "custom" then
+      active = { kind = "custom" }
+    elseif S.active.kind == "community" then
+      active = { kind = "community", id = S.active.id }
+    end
+  end
   return {
-    v = 2, tab = S.tab, now_filter = S.now_filter, route_mode = S.route_mode, route = S.route_idx,
+    v = 3, tab = S.tab,
+    now_cat = S.now_cat, now_fx = S.now_fx,
+    route_mode = S.route_mode, route = S.route_idx, active = active,
+    c_cont = S.c_cont, c_type = S.c_type,
     custom = { steps = steps, sel = S.custom.sel, mode = S.custom.mode },
-    browse = { cat = S.browse.cat, fxcat = S.browse.fxcat, page = S.browse.page },
+    browse = { pt = S.browse.pt, kind = S.browse.kind, cat = S.browse.cat, page = S.browse.page },
+    visited = visited,
   }
 end
 
@@ -657,14 +978,14 @@ load_data()
 return {
   windows = {
     planner = {
-      size = { 1000, 640 },
+      size = { 1280, 720 },
       title = { key = "TAG_SWITCH_PLANNER_TITLE" },
       moveable = true,
       close = true,
       entry = { image = "gfx/interface/tsp_entry.tga", tooltip = { key = "TAG_SWITCH_PLANNER_ENTRY" } },
       items = {
-        { type = "text", name = "head", size = { 952, 22 }, at = { 24, 44 }, text = { key = "TAG_SWITCH_PLANNER_HEAD" } },
-        { type = "row", at = { 24, 72 }, spacing = 8, items = {
+        { type = "text", name = "head", size = { 1232, 22 }, at = { 24, 44 }, text = { key = "TAG_SWITCH_PLANNER_HEAD" } },
+        { type = "row", at = { 24, 72 }, spacing = 6, items = {
           { type = "button", name = "tab_now", text = { key = "TAG_SWITCH_PLANNER_TAB_NOW" } },
           { type = "button", name = "tab_route", text = { key = "TAG_SWITCH_PLANNER_TAB_ROUTE" } },
           { type = "button", name = "tab_browse", text = { key = "TAG_SWITCH_PLANNER_TAB_BROWSE" } },
@@ -673,119 +994,125 @@ return {
           { type = "button", name = "browse_next", text = { key = "TAG_SWITCH_PLANNER_PAGE_NEXT" } },
         } },
 
-        -- Now tab
+        -- Now tab: two dropdown filters, held list, current values
         { type = "row", at = { 24, 106 }, spacing = 6, items = {
-          { type = "button", name = "nowf_all", text = { key = "TAG_SWITCH_PLANNER_NOW_F_ALL" } },
-          { type = "button", name = "nowf_mil", text = { key = "TAG_SWITCH_PLANNER_NOW_F_MIL" } },
-          { type = "button", name = "nowf_eco", text = { key = "TAG_SWITCH_PLANNER_NOW_F_ECO" } },
-          { type = "button", name = "nowf_adm", text = { key = "TAG_SWITCH_PLANNER_NOW_F_ADM" } },
-          { type = "button", name = "nowf_dip", text = { key = "TAG_SWITCH_PLANNER_NOW_F_DIP" } },
-          { type = "button", name = "nowf_other", text = { key = "TAG_SWITCH_PLANNER_NOW_F_OTHER" } },
+          { type = "button", name = "nowf_cat", text = { key = "TAG_SWITCH_PLANNER_NOW_CAT" } },
+          { type = "button", name = "nowf_fx", text = { key = "TAG_SWITCH_PLANNER_NOW_FX" } },
         } },
-        { type = "text", name = "now_hint", size = { 952, 34 }, at = { 24, 142 }, text = { key = "TAG_SWITCH_PLANNER_HINT_NOW" } },
-        { type = "list", name = "now_list", size = { 608, 396 }, at = { 24, 180 }, row = { size = { 592, 38 }, items = {
+        { type = "text", name = "now_hint", size = { 1232, 36 }, at = { 24, 144 }, text = { key = "TAG_SWITCH_PLANNER_HINT_NOW" } },
+        { type = "list", name = "now_list", size = { 900, 470 }, at = { 24, 186 }, row = { size = { 884, 38 }, items = {
           { type = "row", spacing = 6, items = {
-            { type = "text", name = "nm", size = { 215, 20 } },
-            { type = "text", name = "fx", size = { 200, 20 } },
+            { type = "text", name = "nm", size = { 300, 20 } },
+            { type = "text", name = "fx", size = { 420, 20 } },
             { type = "button", name = "detail_now", text = { key = "TAG_SWITCH_PLANNER_DETAIL" } },
           } },
         } } },
-        { type = "list", name = "now_stats", size = { 316, 396 }, at = { 644, 180 }, row = { size = { 300, 24 }, items = {
+        { type = "list", name = "now_stats", size = { 316, 470 }, at = { 940, 186 }, row = { size = { 300, 24 }, items = {
           { type = "row", spacing = 6, items = {
-            { type = "text", name = "nm", size = { 224, 20 } },
-            { type = "text", name = "val", size = { 64, 20 } },
+            { type = "text", name = "nm", size = { 214, 20 } },
+            { type = "text", name = "val", size = { 80, 20 } },
           } },
         } } },
 
-        -- Route tab: mode toggle and community route controls
+        -- Route tab: home / community / custom
         { type = "row", at = { 24, 106 }, spacing = 6, items = {
+          { type = "button", name = "route_home", text = { key = "TAG_SWITCH_PLANNER_ROUTE_HOME" } },
           { type = "button", name = "route_mode_comm", text = { key = "TAG_SWITCH_PLANNER_ROUTE_MODE_COMM" } },
           { type = "button", name = "route_mode_custom", text = { key = "TAG_SWITCH_PLANNER_ROUTE_MODE_CUSTOM" } },
           { type = "button", name = "route_prev", text = { key = "TAG_SWITCH_PLANNER_ROUTE_PREV" } },
           { type = "button", name = "route_next", text = { key = "TAG_SWITCH_PLANNER_ROUTE_NEXT" } },
+          { type = "button", name = "route_apply", text = { key = "TAG_SWITCH_PLANNER_ROUTE_APPLY" } },
         } },
-        { type = "text", name = "route_hint", size = { 952, 54 }, at = { 24, 142 }, text = { key = "TAG_SWITCH_PLANNER_HINT_ROUTE" } },
-        { type = "list", name = "route_list", size = { 952, 376 }, at = { 24, 200 }, row = { size = { 936, 40 }, items = {
-          { type = "row", spacing = 6, items = {
-            { type = "text", name = "nm", size = { 170, 20 } },
-            { type = "text", name = "bench", size = { 120, 20 } },
-            { type = "text", name = "req", size = { 360, 20 } },
-            { type = "text", name = "st", size = { 96, 20 } },
-            { type = "button", name = "detail_route", text = { key = "TAG_SWITCH_PLANNER_DETAIL" } },
-          } },
-        } } },
-
-        -- Route tab: custom planner controls
-        { type = "row", at = { 24, 142 }, spacing = 6, items = {
+        { type = "row", at = { 24, 140 }, spacing = 4, items = {
           { type = "button", name = "c_add", text = { key = "TAG_SWITCH_PLANNER_C_ADD" } },
           { type = "button", name = "c_up", text = { key = "TAG_SWITCH_PLANNER_C_UP" } },
           { type = "button", name = "c_down", text = { key = "TAG_SWITCH_PLANNER_C_DOWN" } },
           { type = "button", name = "c_del", text = { key = "TAG_SWITCH_PLANNER_C_DEL" } },
-        } },
-        { type = "row", at = { 24, 176 }, spacing = 6, items = {
           { type = "button", name = "c_ydec", text = { key = "TAG_SWITCH_PLANNER_C_YDEC" } },
           { type = "button", name = "c_yinc", text = { key = "TAG_SWITCH_PLANNER_C_YINC" } },
           { type = "button", name = "c_reset", text = { key = "TAG_SWITCH_PLANNER_C_RESET" } },
+          { type = "button", name = "c_apply", text = { key = "TAG_SWITCH_PLANNER_C_APPLY" } },
         } },
-        { type = "text", name = "c_hint", size = { 464, 32 }, at = { 24, 212 }, text = { key = "TAG_SWITCH_PLANNER_C_HINT" } },
-        { type = "list", name = "c_steps", size = { 464, 148 }, at = { 24, 248 }, row = { size = { 448, 34 }, items = {
+        { type = "text", name = "route_hint", size = { 1232, 48 }, at = { 24, 178 }, text = { key = "TAG_SWITCH_PLANNER_HINT_ROUTE" } },
+        { type = "list", name = "route_list", size = { 1232, 426 }, at = { 24, 230 }, row = { size = { 1216, 40 }, items = {
           { type = "row", spacing = 6, items = {
-            { type = "text", name = "st", size = { 288, 20 } },
+            { type = "text", name = "nm", size = { 190, 20 } },
+            { type = "text", name = "bench", size = { 120, 20 } },
+            { type = "text", name = "req", size = { 600, 20 } },
+            { type = "text", name = "st", size = { 100, 20 } },
+            { type = "button", name = "detail_route", text = { key = "TAG_SWITCH_PLANNER_DETAIL" } },
+          } },
+        } } },
+        { type = "list", name = "home_list", size = { 1232, 426 }, at = { 24, 230 }, row = { size = { 1216, 36 }, items = {
+          { type = "row", spacing = 6, items = {
+            { type = "text", name = "st", size = { 24, 20 } },
+            { type = "text", name = "nm", size = { 380, 20 } },
+            { type = "text", name = "fx", size = { 470, 20 } },
+            { type = "text", name = "how", size = { 150, 20 } },
+            { type = "button", name = "detail_home", text = { key = "TAG_SWITCH_PLANNER_DETAIL" } },
+          } },
+        } } },
+
+        -- Route tab: custom planner
+        { type = "text", name = "c_hint", size = { 520, 32 }, at = { 24, 178 }, text = { key = "TAG_SWITCH_PLANNER_C_HINT" } },
+        { type = "list", name = "c_steps", size = { 520, 214 }, at = { 24, 214 }, row = { size = { 504, 34 }, items = {
+          { type = "row", spacing = 4, items = {
+            { type = "text", name = "st", size = { 346, 20 } },
             { type = "button", name = "c_select", text = { key = "TAG_SWITCH_PLANNER_C_SELECT" } },
           } },
         } } },
-        { type = "text", name = "c_sum", size = { 464, 178 }, at = { 24, 400 }, text = { key = "TAG_SWITCH_PLANNER_C_SUM" } },
-        { type = "text", name = "c_rtitle", size = { 476, 32 }, at = { 500, 212 }, text = { key = "TAG_SWITCH_PLANNER_C_RTITLE" } },
-        { type = "list", name = "c_mod_list", size = { 476, 330 }, at = { 500, 248 }, row = { size = { 460, 36 }, items = {
-          { type = "row", spacing = 4, items = {
+        { type = "text", name = "c_sum", size = { 520, 220 }, at = { 24, 436 }, text = { key = "TAG_SWITCH_PLANNER_C_SUM" } },
+        { type = "text", name = "c_rtitle", size = { 696, 24 }, at = { 560, 178 }, text = { key = "TAG_SWITCH_PLANNER_C_RTITLE" } },
+        { type = "row", at = { 560, 206 }, spacing = 6, items = {
+          { type = "button", name = "c_cont", text = { key = "TAG_SWITCH_PLANNER_C_CONT" } },
+          { type = "button", name = "c_type", text = { key = "TAG_SWITCH_PLANNER_C_TYPE" } },
+        } },
+        { type = "list", name = "c_mod_list", size = { 696, 412 }, at = { 560, 244 }, row = { size = { 680, 38 }, items = {
+          { type = "row", spacing = 6, items = {
             { type = "text", name = "sel", size = { 20, 20 } },
-            { type = "text", name = "nm", size = { 146, 20 } },
-            { type = "text", name = "fx", size = { 130, 20 } },
+            { type = "text", name = "nm", size = { 204, 20 } },
+            { type = "text", name = "fx", size = { 286, 20 } },
             { type = "button", name = "c_mod_pick", text = { key = "TAG_SWITCH_PLANNER_PICK" } },
           } },
         } } },
-        { type = "list", name = "c_tag_list", size = { 476, 330 }, at = { 500, 248 }, row = { size = { 460, 36 }, items = {
-          { type = "row", spacing = 4, items = {
-            { type = "text", name = "nm", size = { 140, 20 } },
-            { type = "text", name = "req", size = { 158, 20 } },
+        { type = "list", name = "c_tag_list", size = { 696, 412 }, at = { 560, 244 }, row = { size = { 680, 38 }, items = {
+          { type = "row", spacing = 6, items = {
+            { type = "text", name = "nm", size = { 148, 20 } },
+            { type = "text", name = "meta", size = { 172, 20 } },
+            { type = "text", name = "req", size = { 193, 20 } },
             { type = "button", name = "c_tag_pick", text = { key = "TAG_SWITCH_PLANNER_PICK" } },
           } },
         } } },
 
-        -- Browse tab: categories, filters, pager, list
+        -- Browse tab: three dropdown filters + list
         { type = "row", at = { 24, 106 }, spacing = 6, items = {
-          { type = "button", name = "bcat_mods", text = { key = "TAG_SWITCH_PLANNER_BK_MODS" } },
-          { type = "button", name = "bcat_missions", text = { key = "TAG_SWITCH_PLANNER_BK_MISSIONS" } },
-          { type = "button", name = "bcat_decisions", text = { key = "TAG_SWITCH_PLANNER_BK_DECISIONS" } },
-          { type = "button", name = "bcat_ideas", text = { key = "TAG_SWITCH_PLANNER_BK_IDEAS" } },
-          { type = "button", name = "bcat_policies", text = { key = "TAG_SWITCH_PLANNER_BK_POLICIES" } },
-          { type = "button", name = "bcat_reforms", text = { key = "TAG_SWITCH_PLANNER_BK_REFORMS" } },
+          { type = "button", name = "b_pt", text = { key = "TAG_SWITCH_PLANNER_B_PT" } },
+          { type = "button", name = "b_kind", text = { key = "TAG_SWITCH_PLANNER_B_KIND" } },
+          { type = "button", name = "b_cat", text = { key = "TAG_SWITCH_PLANNER_B_CAT" } },
         } },
-        { type = "row", at = { 24, 142 }, spacing = 6, items = {
-          { type = "button", name = "bcat_ages", text = { key = "TAG_SWITCH_PLANNER_BK_AGES" } },
-          { type = "button", name = "bcat_privileges", text = { key = "TAG_SWITCH_PLANNER_BK_PRIVILEGES" } },
-          { type = "button", name = "bcat_triggered", text = { key = "TAG_SWITCH_PLANNER_BK_TRIGGERED" } },
-          { type = "button", name = "bcat_monuments", text = { key = "TAG_SWITCH_PLANNER_BK_MONUMENTS" } },
-          { type = "button", name = "bcat_ni", text = { key = "TAG_SWITCH_PLANNER_BK_NI" } },
-          { type = "button", name = "bcat_tmods", text = { key = "TAG_SWITCH_PLANNER_BK_TMODS" } },
-        } },
-        { type = "row", at = { 24, 178 }, spacing = 6, items = {
-          { type = "button", name = "bf_all", text = { key = "TAG_SWITCH_PLANNER_BF_ALL" } },
-          { type = "button", name = "bf_mil", text = { key = "TAG_SWITCH_PLANNER_BF_MIL" } },
-          { type = "button", name = "bf_eco", text = { key = "TAG_SWITCH_PLANNER_BF_ECO" } },
-          { type = "button", name = "bf_adm", text = { key = "TAG_SWITCH_PLANNER_BF_ADM" } },
-          { type = "button", name = "bf_dip", text = { key = "TAG_SWITCH_PLANNER_BF_DIP" } },
-          { type = "button", name = "bf_other", text = { key = "TAG_SWITCH_PLANNER_BF_OTHER" } },
-        } },
-        { type = "text", name = "browse_hint", size = { 952, 36 }, at = { 24, 214 }, text = { key = "TAG_SWITCH_PLANNER_HINT_BROWSE" } },
-        { type = "list", name = "browse_list", size = { 952, 322 }, at = { 24, 256 }, row = { size = { 936, 34 }, items = {
+        { type = "text", name = "browse_hint", size = { 1232, 36 }, at = { 24, 144 }, text = { key = "TAG_SWITCH_PLANNER_HINT_BROWSE" } },
+        { type = "list", name = "browse_list", size = { 1232, 470 }, at = { 24, 186 }, row = { size = { 1216, 34 }, items = {
           { type = "row", spacing = 6, items = {
-            { type = "text", name = "nm", size = { 250, 20 } },
-            { type = "text", name = "fx", size = { 380, 20 } },
-            { type = "text", name = "how", size = { 130, 20 } },
+            { type = "text", name = "nm", size = { 360, 20 } },
+            { type = "text", name = "fx", size = { 470, 20 } },
+            { type = "text", name = "how", size = { 200, 20 } },
             { type = "button", name = "detail_browse", text = { key = "TAG_SWITCH_PLANNER_DETAIL" } },
           } },
         } } },
+
+        -- Dropdown overlay (declared last so it draws above the tab content)
+        { type = "text", name = "pick_title", size = { 1232, 24 }, at = { 24, 178 }, text = { key = "TAG_SWITCH_PLANNER_PICK_TITLE" } },
+        { type = "list", name = "pick_list", size = { 1232, 406 }, at = { 24, 206 }, row = { size = { 1216, 36 }, items = {
+          { type = "row", spacing = 6, items = {
+            { type = "text", name = "nm", size = { 1060, 20 } },
+            { type = "button", name = "pick_opt", text = { key = "TAG_SWITCH_PLANNER_PICK" } },
+          } },
+        } } },
+        { type = "row", at = { 24, 620 }, spacing = 6, items = {
+          { type = "button", name = "pick_prev", text = { key = "TAG_SWITCH_PLANNER_PICK_PREV" } },
+          { type = "button", name = "pick_next", text = { key = "TAG_SWITCH_PLANNER_PICK_NEXT" } },
+          { type = "button", name = "pick_close", text = { key = "TAG_SWITCH_PLANNER_PICK_CLOSE" } },
+        } },
       },
     },
   },

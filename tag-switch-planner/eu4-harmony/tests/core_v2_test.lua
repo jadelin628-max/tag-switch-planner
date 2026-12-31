@@ -376,44 +376,60 @@ test("custom route: pick modifiers, add stops, reorder, years and summary", func
   assert(zh_text:find("▶ 1. 乙国（BBB）", 1, true), zh_text)
 end)
 
-test("browse lists every category and rows carry effects and conditions", function()
+test("browse filters by lifetime, source and category and rows carry effects and conditions", function()
   local core, catalog, systems = rich()
   local ctx = { catalog = catalog, systems = systems, core = core, lang = "en" }
-
-  local function keys(cat, fx)
-    local ks = plan.browse_keys(catalog, systems, cat, fx or "all", "en")
+  local function keys(filter)
+    local ks = plan.browse_keys(ctx, filter)
     local out = {}
     for i, k in ipairs(ks) do out[i] = k.id end
     return out, ks
   end
-  assert(#plan.BROWSE_CATS == 12, #plan.BROWSE_CATS)
+  assert(#plan.BROWSE_KINDS == 10)
   local expected = { mods = 6, missions = 4, decisions = 4, ideas = 3, policies = 2, reforms = 1,
                      ages = 1, privileges = 1, triggered = 1, monuments = 1, ni = 3, tmods = 1 }
-  for _, cat in ipairs(plan.BROWSE_CATS) do
-    local ks = plan.browse_keys(catalog, systems, cat, "all", "en")
-    assert(#ks == expected[cat], cat .. ":" .. #ks)
+  for _, kind in ipairs(plan.BROWSE_KIND_ALL) do
+    local ks = plan.browse_keys(ctx, { kind = kind })
+    assert(#ks == expected[kind], kind .. ":" .. #ks)
     local prefix = nil
     for _, k in ipairs(ks) do
       local p = k.id:match("^(%a+):")
-      if prefix then assert(p == prefix, cat .. " " .. k.id) else prefix = p end
+      if prefix then assert(p == prefix, kind .. " " .. k.id) else prefix = p end
       assert(type(k.name) == "string" and #k.name > 0)
     end
   end
-  -- name order within a category
-  local mod_ids = keys("mods")
-  assert(mod_ids[1] == "mod:mod_army" and mod_ids[2] == "mod:mod_ccc", mod_ids[1] .. "," .. mod_ids[2])
-  local mil = keys("mods", "mil")
+  -- no filter: every entry of every kind
+  local all = keys({})
+  assert(#all == 28, #all)
+  -- lifetime filter
+  local timed = keys({ pt = "timed" })
+  assert(#timed == 1 and timed[1] == "tmod:t_trade", #timed)
+  assert(#keys({ pt = "timed", kind = "missions" }) == 0)
+  local mperm = keys({ pt = "perm", kind = "missions" })
+  assert(#mperm == 3, #mperm) -- m_pre has no permanent reward
+  assert(#keys({ pt = "perm", kind = "decisions" }) == 1)
+  -- source x category
+  local mil = keys({ kind = "mods", cat = "mil" })
   assert(#mil == 2 and mil[1] == "mod:mod_army" and mil[2] == "mod:mod_rm", #mil)
-  assert(#keys("mods", "eco") == 2)
-  assert(#keys("mods", "adm") == 1)
-  assert(#keys("mods", "other") == 1)
-  assert(#keys("mods", "dip") == 0)
-  assert(plan.browse_cat_label("en", "mods") == "Permanent Modifiers")
-  assert(plan.browse_cat_label("zh", "mods") == "永久修正")
-  assert(plan.browse_cat_label("en", "tmods") == "Timed Modifiers")
+  assert(#keys({ kind = "mods", cat = "eco" }) == 2)
+  assert(#keys({ kind = "mods", cat = "adm" }) == 1)
+  assert(#keys({ kind = "mods", cat = "dip" }) == 0)
+  assert(#keys({ kind = "mods", cat = "other" }) == 1)
+  -- name order within one kind when nothing carries a colour
+  local mod_ids = keys({ kind = "mods" })
+  assert(mod_ids[1] == "mod:mod_army" and mod_ids[2] == "mod:mod_ccc", mod_ids[1] .. "," .. mod_ids[2])
+  -- the hint spells out all three filters
+  local h = plan.browse_hint("en", { pt = "perm", kind = "missions", cat = "mil" }, 5, 1, 2)
+  assert(h:find("Lifetime 'Permanent'", 1, true), h)
+  assert(h:find("Source 'Mission Rewards'", 1, true), h)
+  assert(h:find("Category 'Military'", 1, true), h)
+  assert(h:find("5 items", 1, true) and h:find("page 1/2", 1, true), h)
+  local zh_h = plan.browse_hint("zh", { pt = "timed", kind = "ideas", cat = "all" }, 3, 2, 2)
+  assert(zh_h:find("期限「限时修正」", 1, true) and zh_h:find("来源「理念」", 1, true), zh_h)
 
   local r = plan.browse_row("mod:mod_army", ctx, {})
   assert(r.name == "Army Boon", r.name)
+  assert(r.cname == "Army Boon", r.cname)
   assert(r.fx_text == "Land Morale +10%, Discipline +5%", r.fx_text)
   assert(r.how_text:find("Mission: Army Mission", 1, true), r.how_text)
   assert(r.tip:find("Effects:", 1, true), r.tip)
@@ -513,4 +529,175 @@ test("browse lists every category and rows carry effects and conditions", functi
   assert(zr.name == "强军任务", zr.name)
   assert(zr.how_text == "任务 · 甲国", zr.how_text)
   assert(zr.tip:find("条件：", 1, true) or zr.tip:find("触发/满足条件：", 1, true), zr.tip)
+end)
+
+test("v0.2: tint colours order and colour modifier names everywhere", function()
+  local core, catalog, systems = rich()
+  core.fxnames.land_morale = { "陆军士气", "Land Morale", "O" }
+  core.fxnames.discipline = { "训练度", "Discipline", "O" }
+  core.fxnames.merchants = { "商人团", "Merchants", "G" }
+  core.fxnames.global_trade_power = { "全球贸易竞争力", "Global Trade Power", "G" }
+  core.fxnames.stability_cost_modifier = { "稳定度花费", "Stability Cost", "V" }
+  local ctx = { catalog = catalog, systems = systems, core = core, lang = "en" }
+  -- effect summaries colour the effect names with the tint mod's codes
+  local s = plan.fx_summary(catalog.mods.mod_trade.fx, core, "en", 3)
+  assert(s == "§GMerchants§! +1, §GGlobal Trade Power§! +10%", s)
+  local sz = plan.fx_summary(catalog.mods.mod_trade.fx, core, "zh", 3)
+  assert(sz:find("§G商人团§!", 1, true), sz)
+  -- fx_rank returns the most important colour of an effect table
+  local rank, col = plan.fx_rank({ merchants = 1, stability_cost_modifier = -0.1 }, core)
+  assert(rank == 2 and col == "V", rank .. "/" .. tostring(col))
+  local rank2, col2 = plan.fx_rank({ discipline = 0.05 }, core)
+  assert(rank2 == 3 and col2 == "O", rank2 .. "/" .. tostring(col2))
+  assert(plan.fx_rank({ unknown_key = 1 }, core) == 99)
+  assert(plan.colorize("X", "M") == "§MX§!")
+  assert(plan.colorize("X", nil) == "X")
+  assert(plan.colorize("X", "Z") == "X")
+  assert(plan.colorize("", "M") == "")
+  -- Now rows: permanent first, then by importance (V before O before G before uncoloured)
+  local held = plan.held_map(catalog, {
+    { key = "mod_other" }, { key = "mod_trade" }, { key = "mod_army" }, { key = "mod_event" },
+  })
+  local rows = plan.now_rows(catalog, core, "en", held, "all", "all")
+  assert(rows[1].key == "mod_event", rows[1].key)
+  assert(rows[2].key == "mod_army", rows[2].key)
+  assert(rows[1].cname == "§VEvent Boon§!", rows[1].cname)
+  assert(rows[1].imp == 2 and rows[1].col == "V", rows[1].imp)
+  assert(rows[3].key == "mod_other" and rows[3].imp == 5, rows[3].key)
+  assert(rows[4].key == "mod_trade" and rows[4].cname == "§GTrade Boon§!", rows[4].key .. "/" .. rows[4].cname)
+  -- category and exact-modifier filters combine
+  local one = plan.now_rows(catalog, core, "en", held, "all", "mod_army")
+  assert(#one == 1 and one[1].key == "mod_army", #one)
+  assert(#plan.now_rows(catalog, core, "en", held, "eco", "mod_army") == 0)
+  local opts = plan.now_fx_options(catalog, core, "en", held, "eco")
+  assert(#opts == 1 and opts[1].key == "mod_trade", #opts)
+  assert(opts[1].label:find("§G", 1, true), opts[1].label)
+  -- pickers list their options
+  local pk = plan.picker("now_fx", ctx, held, { now_cat = "all" })
+  assert(#pk.opts == 5 and pk.opts[1].key == "all", #pk.opts)
+  local pc = plan.picker("now_cat", ctx, held, {})
+  assert(#pc.opts == 6 and pc.opts[1].key == "all" and pc.opts[2].label == "Military", #pc.opts)
+  -- browse rows are coloured by the same rank and sorted by it
+  catalog.mods.mod_trade.imp, catalog.mods.mod_trade.col = 1, "M"
+  local ks = plan.browse_keys(ctx, { kind = "mods" })
+  assert(ks[1].id == "mod:mod_trade", ks[1].id)
+  assert(ks[1].cname == "§MTrade Boon§!", ks[1].cname)
+  local r = plan.browse_row("mod:mod_trade", ctx, {})
+  assert(r.cname == "§MTrade Boon§!", r.cname)
+  local zr = plan.browse_row("mod:mod_trade", { catalog = catalog, systems = systems, core = core, lang = "zh" }, {})
+  assert(zr.cname == "§M贸易之利§!", zr.cname)
+end)
+
+test("v0.2: route home lists stops and every modifier with completion ticks", function()
+  local core, catalog, systems = rich()
+  local ctx = { catalog = catalog, systems = systems, core = core, lang = "en" }
+  catalog.mods.mod_army.imp, catalog.mods.mod_army.col = 1, "M"
+  catalog.mods.mod_other.imp, catalog.mods.mod_other.col = 5, "G"
+  catalog.mods.mod_ccc.imp, catalog.mods.mod_ccc.col = 4, "l"
+  local idx = plan.tag_index(catalog)
+  local route = core.routes[1]
+  local rows, detail, stats = plan.route_home_rows(route, ctx, idx, "AAA", { mod_army = { key = "mod_army" } }, { AAA = true })
+  assert(rows[1].kind == "stop" and rows[1].tag == "AAA", rows[1].kind)
+  assert(rows[1].mark:find("✔", 1, true), rows[1].mark)
+  assert(rows[1].name == "1. Land A (AAA)", rows[1].name)
+  assert(rows[1].fx == "Here", rows[1].fx)
+  assert(rows[1].how == "1 modifiers · 1 held", rows[1].how)
+  assert(rows[2].kind == "mod" and rows[2].key == "mod_army" and rows[2].held == true, rows[2].key)
+  assert(rows[2].mark:find("✔", 1, true), rows[2].mark)
+  assert(rows[2].cname == "§MArmy Boon§!", rows[2].cname)
+  assert(rows[2].how == "Mission reward", rows[2].how)
+  local b
+  for i, r in ipairs(rows) do if r.kind == "stop" and r.tag == "BBB" then b = i end end
+  assert(b ~= nil)
+  assert(rows[b].fx == "Next" and rows[b].mark == "○", rows[b].fx .. rows[b].mark)
+  -- BBB has mod_other (mission) and mod_trade (decision); G ranks before uncoloured
+  assert(rows[b + 1].key == "mod_other" and rows[b + 2].key == "mod_trade", rows[b + 1].key .. "," .. rows[b + 2].key)
+  assert(rows[b + 1].mark == "○" and rows[b + 1].how == "Mission reward")
+  assert(rows[b + 2].how == "Decision reward")
+  local c
+  for i, r in ipairs(rows) do if r.kind == "stop" and r.tag == "CCC" then c = i end end
+  assert(c ~= nil and rows[c].fx == "Later", rows[c] and rows[c].fx)
+  assert(rows[c + 1] and rows[c + 1].key == "mod_ccc" and rows[c + 1].how == "Mission reward")
+  assert(stats.stops == 3 and stats.total == 4 and stats.done == 1, stats.total .. "/" .. stats.done)
+  assert(#detail == #rows, #detail .. "/" .. #rows)
+  assert(detail[1].stop == "AAA" and detail[2].key == "mod_army", detail[1].stop)
+  local h = plan.home_hint("en", route.en, stats)
+  assert(h:find("Home · Test line", 1, true), h)
+  assert(h:find("3 stops", 1, true) and h:find("4 modifiers", 1, true) and h:find("1 done", 1, true), h)
+  -- a tag visited earlier (not the current country) is ticked too
+  local rows2 = plan.route_home_rows(route, ctx, idx, "BBB", {}, { AAA = true, CCC = true })
+  local cc
+  for i, r in ipairs(rows2) do if r.kind == "stop" and r.tag == "CCC" then cc = i end end
+  assert(rows2[cc].mark:find("✔", 1, true), rows2[cc].mark)
+  assert(rows2[cc].fx == "Done", rows2[cc].fx)
+  -- stop detail carries formation requirements and every reward with its tick
+  local sd = plan.home_stop_detail("AAA", ctx, idx, { mod_army = {} })
+  local sj = table.concat(sd.lines, "\n")
+  assert(sd.title == "Land A (AAA)", sd.title)
+  assert(sj:find("Mission: Army Mission", 1, true) or sj:find("Army Boon", 1, true), sj)
+  assert(sj:find("§MArmy Boon§!", 1, true), sj)
+  -- custom home rows: picked modifiers with ticks
+  local custom = plan.custom_init(nil, "AAA")
+  plan.custom_add(custom, "BBB")
+  plan.custom_toggle(custom, "mod_other")
+  local hrows, hdetail, hstats = plan.custom_home_rows(custom, ctx, idx, "BBB", { mod_other = {} }, { AAA = true, BBB = true })
+  assert(hrows[1].tag == "AAA" and hrows[1].mark:find("✔", 1, true), hrows[1].mark)
+  assert(hrows[1].name:find("1. Land A (AAA)", 1, true), hrows[1].name)
+  assert(hrows[1].fx == "Done", hrows[1].fx)
+  assert(hrows[2].kind == "stop" and hrows[2].tag == "BBB" and hrows[2].fx == "Here", hrows[2].fx)
+  assert(hrows[2].name:find("2. Land B (BBB)", 1, true), hrows[2].name)
+  assert(hrows[3].key == "mod_other" and hrows[3].mark:find("✔", 1, true), hrows[3].mark)
+  assert(hstats.stops == 2 and hstats.total == 1 and hstats.done == 1, hstats.total .. "/" .. hstats.done)
+  local ch = plan.home_hint("zh", "", hstats, true)
+  assert(ch:find("主页 · 自定义路线", 1, true), ch)
+  assert(ch:find("已完成 1 项", 1, true), ch)
+end)
+
+test("v0.2: custom targets filter by continent and country type, most important first", function()
+  local core, catalog, systems = rich()
+  catalog.tags.BBB.cont = "europe"
+  catalog.tags.CCC.cont = "asia"
+  catalog.tags.DDD.cont = "europe"
+  catalog.tags.BBB.init = 1
+  core.fxnames.merchants = { "商人团", "Merchants", "G" }
+  core.fxnames.global_trade_power = { "全球贸易竞争力", "Global Trade Power", "G" }
+  local ctx = { catalog = catalog, systems = systems, core = core, lang = "en", idx = plan.tag_index(catalog) }
+  local used = {}
+  local all = plan.custom_targets("AAA", ctx, used)
+  assert(#all == 2 and all[1].tag == "BBB" and all[2].tag == "DDD", all[1].tag .. "," .. all[2].tag)
+  assert(all[1].cont == "europe" and all[1].init == true)
+  assert(all[1].cname == "§GLand B§!", all[1].cname)
+  assert(all[1].imp == 5, all[1].imp)
+  -- continent filter
+  assert(#plan.custom_targets("AAA", ctx, used, { cont = "europe" }) == 2)
+  assert(#plan.custom_targets("AAA", ctx, used, { cont = "asia" }) == 0)
+  -- type filters
+  local init = plan.custom_targets("AAA", ctx, used, { typ = "init" })
+  assert(#init == 1 and init[1].tag == "BBB", #init)
+  local form = plan.custom_targets("AAA", ctx, used, { typ = "form" })
+  assert(#form == 1 and form[1].tag == "DDD", #form)
+  assert(#plan.custom_targets("AAA", ctx, used, { typ = "egt" }) == 0)
+  -- both filters together
+  assert(#plan.custom_targets("AAA", ctx, used, { cont = "europe", typ = "init" }) == 1)
+  assert(#plan.custom_targets("AAA", ctx, used, { cont = "asia", typ = "init" }) == 0)
+  local tip = plan.custom_target_tip(all[1], ctx)
+  assert(tip:find("Europe", 1, true) and tip:find("initial", 1, true), tip)
+  assert(tip:find("Formation decision: Form B", 1, true), tip)
+  local ztip = plan.custom_target_tip(all[1], { catalog = catalog, systems = systems, core = core, lang = "zh" })
+  assert(ztip:find("欧洲", 1, true) and ztip:find("初始", 1, true), ztip)
+  -- pickers for the two filters and the browse filters
+  local pk = plan.picker("c_cont", ctx, {}, {})
+  assert(#pk.opts == 7 and pk.opts[1].key == "all" and pk.opts[2].label == "Europe", #pk.opts)
+  local pt = plan.picker("c_type", ctx, {}, {})
+  assert(#pt.opts == 5 and pt.opts[2].key == "init", #pt.opts)
+  local bp = plan.picker("b_pt", ctx, {}, {})
+  assert(#bp.opts == 3 and bp.opts[3].key == "timed", #bp.opts)
+  local bk = plan.picker("b_kind", ctx, {}, {})
+  assert(#bk.opts == 11, #bk.opts)
+  -- custom pool is ordered by importance as well
+  local pool = plan.custom_mod_pool({ tag = "BBB" }, ctx, ctx.idx)
+  assert(#pool == 2 and pool[1].key == "mod_other" and pool[1].cname == "§GOther Boon§!", pool[1].cname)
+  local txt = plan.custom_summary_text({ steps = { { tag = "AAA", year = 1444, mods = { mod_army = true } } }, sel = 1, mode = "mods" }, ctx, ctx.idx)
+  assert(txt:find("Stops 1 | picked modifiers 1 (1 unique)", 1, true), txt)
+  assert(#txt > 0)
 end)
