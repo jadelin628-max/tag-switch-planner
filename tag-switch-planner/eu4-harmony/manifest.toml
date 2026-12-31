@@ -1,0 +1,10 @@
+# What Harmony cannot tell from where this mod's files are
+# (ADR manifest-in-toml-layout-by-convention): its extension is lua/main.lua,
+# its interface fragments are in ui/.
+id = "tag-switch-planner"
+api_version = "0.4"
+description = "TAG_SWITCH_PLANNER_DESCRIPTION"
+# What the extension may do beyond the game, which the mods window shows the
+# player: the real time (clock), its own data folder (files), and HTTP and
+# HTTPS requests to the hosts listed (network).
+# permissions = { clock = true, files = true, network = ["api.example.com"] }

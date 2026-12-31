@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+tools/pipeline/out/
+.e4-harmony-tmp/
+.eu4-harmony/
+.DS_Store
+Thumbs.db
