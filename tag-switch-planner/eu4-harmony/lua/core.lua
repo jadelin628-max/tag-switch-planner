@@ -47,9 +47,9 @@ local P = {
   can_now_d = { zh = "现在就可以执行。", en = "Can be taken now." },
   perm_head = { zh = "永久修正：", en = "Permanent modifiers:" },
   temp_head = { zh = "限时修正：", en = "Timed modifiers:" },
-  res_head = { zh = "附带收益：", en = "Also grants:" },
+  res_head = { zh = "附带收益：", en = "Also grants: " },
   form_head_one = { zh = "变为：{1}", en = "Changes tag to: {1}" },
-  prereq_head = { zh = "前置任务：", en = "Prerequisites:" },
+  prereq_head = { zh = "前置任务：", en = "Prerequisites: " },
   days = { zh = "{1} 天", en = "{1} days" },
   egt_note = { zh = "终局 tag：成立后不能再变身。", en = "End-game tag: no further tag switch after forming." },
   held_mark = { zh = "（已持有）", en = " (held)" },
@@ -67,7 +67,7 @@ local P = {
   form_none_short = { zh = "无成立决议", en = "no formable decision" },
   form_none = { zh = "未收录该 tag 的成立决议。", en = "No formation decision catalogued for this tag." },
   form_head = { zh = "成立决议：{1}", en = "Formation decision: {1}" },
-  ni_head = { zh = "国家理念合计：", en = "National ideas total:" },
+  ni_head = { zh = "国家理念合计：", en = "National ideas total: " },
   mis_head = { zh = "本 tag 的永久奖励任务：", en = "Missions with permanent rewards for this tag:" },
   mis_none = { zh = "没有收录到带永久修正的任务。", en = "No mission with a permanent modifier catalogued." },
   dec_head = { zh = "本 tag 的永久奖励决议：", en = "Decisions with permanent rewards for this tag:" },
@@ -337,58 +337,29 @@ function M.held_counts(held)
   return perm, timed
 end
 
-function M.now_rows(catalog, core, lang, held)
+function M.now_rows(catalog, core, lang, held, filter)
   local rows = {}
   for key, h in pairs(held or {}) do
     local e = h.entry
-    rows[#rows + 1] = {
-      key = key,
-      name = M.nm(e, lang),
-      fx_short = M.fx_summary(e.fx, core, lang, 2),
-      src_short = M.src_text(e, catalog, lang),
-      expires = h.expires,
-      permanent = h.expires == nil,
-    }
+    local cat = e.cat or "other"
+    if not filter or filter == "all" or filter == cat then
+      rows[#rows + 1] = {
+        key = key,
+        name = M.nm(e, lang),
+        fx_short = M.fx_summary(e.fx, core, lang, 2),
+        src_short = M.src_text(e, catalog, lang),
+        expires = h.expires,
+        permanent = h.expires == nil,
+        cat = cat,
+        entry = e,
+      }
+    end
   end
   table.sort(rows, function(a, b)
     if a.permanent ~= b.permanent then return a.permanent end
     return a.key < b.key
   end)
   return rows
-end
-
-function M.now_detail(row, catalog, core, lang, held)
-  local e = catalog.mods[row.key] or {}
-  local lines = {}
-  if row.permanent then
-    lines[#lines + 1] = M.t(lang, "perm")
-  else
-    lines[#lines + 1] = M.t(lang, "timed", M.fmt_date(row.expires))
-  end
-  lines[#lines + 1] = M.t(lang, "fx_head")
-  for _, l in ipairs(M.fx_lines(e.fx, core, lang)) do lines[#lines + 1] = l end
-  lines[#lines + 1] = M.t(lang, "src_head")
-  local any = false
-  for _, s in ipairs(M.src_list(e, catalog, lang)) do
-    any = true
-    local label
-    if s.kind == "m" then
-      label = M.t(lang, "src_mission", s.name)
-    elseif s.kind == "d" then
-      label = M.t(lang, "src_decision", s.name)
-    else
-      label = M.t(lang, "src_event_short", s.name)
-    end
-    if #s.tags > 0 then
-      local tn = {}
-      for i = 1, math.min(#s.tags, 4) do tn[#tn + 1] = M.tag_name(catalog, s.tags[i], lang) end
-      label = label .. "（" .. table.concat(tn, M.t(lang, "list_sep")) .. "）"
-    end
-    lines[#lines + 1] = "• " .. label
-  end
-  if not any then lines[#lines + 1] = "• " .. M.t(lang, "dash") end
-  if e.rm and e.rm > 0 then lines[#lines + 1] = M.t(lang, "rm_note", e.rm) end
-  return { title = row.name, lines = lines }
 end
 
 function M.stats_rows(core, lang, values)
@@ -576,7 +547,7 @@ function M.opp_detail(row, catalog, core, lang, held)
       local nm = me and M.nm(me, lang) or pk
       local fx = me and me.fx
       local mark = (held and held[pk]) and M.t(lang, "held_mark") or ""
-      lines[#lines + 1] = "• " .. nm .. mark .. "：" .. M.fx_summary(fx, core, lang, 4)
+      lines[#lines + 1] = "• " .. nm .. mark .. M.t(lang, "colon") .. M.fx_summary(fx, core, lang, 4)
     end
   end
   local temps = dedupe_temp(cat.temp)
@@ -735,6 +706,39 @@ function M.req_lines(req, catalog, core, lang)
   return lines
 end
 
+-- The formation decision for tag that fits the tag we come from.
+function M.pick_formable(catalog, tag, from_tag)
+  local list = catalog.formables and catalog.formables[tag]
+  if not list or #list == 0 then return nil end
+  local function has_need(f, ft)
+    local nt = (f.req and f.req.need_tags) or {}
+    for _, x in ipairs(nt) do if x == ft then return true end end
+    return false
+  end
+  local function rich(f)
+    local r = f.req or {}
+    return (#(r.cultures or {}) + #(r.religions or {}) + #(r.rgroups or {}) + #(r.cgroups or {}) > 0)
+  end
+  if from_tag then
+    local generic
+    for _, f in ipairs(list) do
+      local nt = (f.req and f.req.need_tags) or {}
+      if #nt > 0 and has_need(f, from_tag) then return f end
+      if #nt == 0 and not generic then generic = f end
+    end
+    for _, f in ipairs(list) do
+      local nt = (f.req and f.req.need_tags) or {}
+      if #nt == 0 and rich(f) then return f end
+    end
+    if generic then return generic end
+    return list[1]
+  end
+  for _, f in ipairs(list) do
+    if rich(f) then return f end
+  end
+  return list[1]
+end
+
 function M.route_rows(route, catalog, core, lang, cur_tag, idx)
   local rows = {}
   local cur_idx = nil
@@ -751,8 +755,8 @@ function M.route_rows(route, catalog, core, lang, cur_tag, idx)
     else
       if i == 1 then status = M.t(lang, "st_start") else status = M.t(lang, "st_later") end
     end
-    local form
-    if catalog.formables and catalog.formables[t] then form = catalog.formables[t][1] end
+    local from_tag = i > 1 and tags[i - 1] or nil
+    local form = M.pick_formable(catalog, t, from_tag)
     local nm_m = idx and idx.missions[t] or {}
     local nm_d = idx and idx.decisions[t] or {}
     local bench
@@ -1154,6 +1158,1147 @@ function M.count_rows(rows, pred)
   local n = 0
   for _, r in ipairs(rows or {}) do if pred(r) then n = n + 1 end end
   return n
+end
+
+-- ===========================================================================
+-- v0.1 redesign: categories, trigger atoms, tooltips, custom route, browse
+-- ===========================================================================
+
+local NEWP = {
+  hdr_route = { zh = "猴戏规划器 · 路线 · {1}（{2}）", en = "Tag Switch Planner · Route · {1} ({2})" },
+  hdr_browse = { zh = "猴戏规划器 · 浏览 · 1.37.5 全量目录", en = "Tag Switch Planner · Browse · 1.37.5 catalogue" },
+
+  cat_all = { zh = "全部", en = "All" },
+  cat_mil = { zh = "军事", en = "Military" },
+  cat_eco = { zh = "经济", en = "Economy" },
+  cat_adm = { zh = "行政", en = "Admin" },
+  cat_dip = { zh = "外交", en = "Diplomacy" },
+  cat_other = { zh = "其他", en = "Other" },
+
+  now_sum_f = { zh = "持有：永久 {1} 项，限时 {2} 项 ｜ 筛选「{3}」：{4} 项。悬停修正或点「详情」看效果与触发来源。", en = "Held: {1} permanent, {2} timed | Filter '{3}': {4}. Hover a modifier or press Details for effects and sources." },
+  now_empty_f = { zh = "当前筛选下没有已收录的修正。", en = "No catalogued modifier matches this filter." },
+  entry_tip = { zh = "§Y猴戏规划器§!\n打开或关闭规划器。\n当前可触发修正：§Y{1}§! 项", en = "§YTag Switch Planner§!\nOpen or close the planner.\nTriggerable modifiers now: §Y{1}§!" },
+  entry_tip_zero = { zh = "§Y猴戏规划器§!\n打开或关闭规划器。\n当前没有可触发的修正。", en = "§YTag Switch Planner§!\nOpen or close the planner.\nNo modifier is triggerable right now." },
+
+  route_sum = { zh = "共 {1} 站 ｜ 沿途永久奖励（目录粗计）：任务 {2} 项、决议 {3} 项", en = "{1} stops | permanent rewards along the route (catalogue count): {2} missions, {3} decisions" },
+  custom_hint_step = { zh = "自定义路线 › 第 {1} 站「{2}」（{3} 年）：在右栏点「选取」切换该站要拿的永久修正（✔ 为已选）；「添加变身」挑选下一站。", en = "Custom route > stop {1} '{2}' ({3}): press Pick on the right to toggle permanent modifiers for this stop (✔ = picked); Add tag picks the next stop." },
+  custom_hint_add = { zh = "自定义路线 › 为第 {1} 站「{2}」挑选下一站：在右栏点「选取」把目标加到路线末尾（再点「添加变身」可返回修正列表）。", en = "Custom route > pick the next stop after stop {1} '{2}': press Pick on the right to append it (press Add tag again to return to modifiers)." },
+  custom_hint_empty = { zh = "自定义路线还是空的：点「重置」以当前国家为起点，再用「添加变身」规划路线。", en = "The custom route is empty: press Reset to start from your country, then Add tag to plan." },
+  custom_sum_steps = { zh = "总站数 {1} ｜ 已选修正 {2} 项（去重 {3} 项）", en = "Stops {1} | picked modifiers {2} ({3} unique)" },
+  custom_sum_sel = { zh = "第 {1} 站：{2}（{3}）· 年份 {4}", en = "Stop {1}: {2} ({3}) · year {4}" },
+  custom_sum_fx = { zh = "已选效果合计：{1}", en = "Combined picked effects: {1}" },
+  custom_sum_none = { zh = "尚未选择修正。", en = "No modifier picked yet." },
+  custom_sum_addmode = { zh = "右栏正在挑选下一站目标。", en = "Right panel: choosing the next tag." },
+  custom_warn_egt = { zh = "⚠ 第 {1} 站 {2} 是终局 tag，之后不能再变身。", en = "! Stop {1} {2} is an end-game tag: no tag switch after it." },
+  custom_warn_order = { zh = "⚠ 第 {1} 站「{2}」不能直接从第 {3} 站「{4}」成立，请调整顺序。", en = "! Stop {1} '{2}' cannot be formed directly from stop {3} '{4}'; reorder the stops." },
+  custom_warn_order_head = { zh = "⚠ 第 {1} 站「{2}」的前置顺序可能不成立（需先成为 {3}）。", en = "! Stop {1} '{2}' needs {3} first; the order may not work." },
+  custom_no_targets = { zh = "该 tag 之后没有可直接成立的变身目标。", en = "No directly formable tag follows this one." },
+  custom_no_mods = { zh = "该站在目录里没有收录可拿的永久修正。", en = "No catalogued permanent modifier for this stop." },
+  custom_right_mods = { zh = "第 {1} 站「{2}」可拿的永久修正：", en = "Permanent modifiers for stop {1} '{2}':" },
+  custom_right_add = { zh = "为第 {1} 站「{2}」挑选下一站：", en = "Pick the next stop after stop {1} '{2}':" },
+  custom_step_fmt = { zh = "{1}{2}. {3}（{4}）  {5} · 已选 {6} 项", en = "{1}{2}. {3} ({4})  {5} · {6} picked" },
+  custom_step_arrow = { zh = "▶ ", en = "> " },
+  custom_step_tip_head = { zh = "{1}（{2}）· 第 {3} 站 · 年份 {4}", en = "{1} ({2}) · stop {3} · year {4}" },
+  custom_step_tip_req = { zh = "从上一站 {1} 成立的条件：", en = "Formation from {1}:" },
+  custom_step_tip_none = { zh = "起始站。", en = "Starting stop." },
+  custom_step_tip_mods = { zh = "已选修正（{1}）：", en = "Picked modifiers ({1}):" },
+  custom_step_tip_nomod = { zh = "尚未选修正。", en = "No modifier picked." },
+  custom_step_tip_next = { zh = "下一站可选 {1} 个目标。", en = "{1} possible next stops." },
+  custom_step_time = { zh = "年份 {1}", en = "year {1}" },
+
+  browse_hint = { zh = "{1} · {2}：{3} 条 ｜ 第 {4}/{5} 页 ｜ 悬停行看效果与触发条件，点「详情」看全文", en = "{1} · {2}: {3} items | page {4}/{5} | hover a row for effects and conditions, Details for the full text" },
+  browse_empty = { zh = "该筛选下没有条目。", en = "No entries in this filter." },
+  bk_mods = { zh = "永久修正", en = "Permanent Modifiers" },
+  bk_missions = { zh = "任务奖励", en = "Mission Rewards" },
+  bk_decisions = { zh = "决议", en = "Decisions" },
+  bk_ideas = { zh = "理念", en = "Ideas" },
+  bk_policies = { zh = "政策", en = "Policies" },
+  bk_reforms = { zh = "政体改革", en = "Reforms" },
+  bk_ages = { zh = "时代能力", en = "Age Abilities" },
+  bk_privileges = { zh = "阶层特权", en = "Estate Privileges" },
+  bk_triggered = { zh = "触发修正", en = "Triggered Modifiers" },
+  bk_monuments = { zh = "奇观", en = "Monuments" },
+  bk_ni = { zh = "国家理念", en = "National Ideas" },
+  bk_tmods = { zh = "限时修正", en = "Timed Modifiers" },
+
+  how_mission_tag = { zh = "任务 · {1}", en = "Mission · {1}" },
+  how_mission_generic = { zh = "通用任务树", en = "Generic mission tree" },
+  how_decision = { zh = "决议", en = "Decision" },
+  how_decision_form = { zh = "决议 → 成立{1}", en = "Decision → form {1}" },
+  how_policy_req = { zh = "需理念组：{1}", en = "Needs: {1}" },
+  how_policy_plain = { zh = "政策", en = "Policy" },
+  how_reform_plain = { zh = "政体改革", en = "Government reform" },
+  how_age_plain = { zh = "时代能力", en = "Age ability" },
+  how_priv_plain = { zh = "阶层特权", en = "Estate privilege" },
+  how_trig_plain = { zh = "触发修正", en = "Triggered modifier" },
+  how_monument = { zh = "奇观 · 始于 {1}", en = "Monument · from {1}" },
+  how_monument_plain = { zh = "奇观", en = "Monument" },
+  how_ni = { zh = "{1} 国家理念", en = "National ideas of {1}" },
+  how_tmod = { zh = "限时修正（随任务/决议临时获得）", en = "Timed modifier (temporary, from missions/decisions)" },
+  how_event_chain = { zh = "事件链触发", en = "event chain" },
+  how_idea_bonus = { zh = "点满 {1} 获得", en = "Complete {1}" },
+  src_event_named = { zh = "事件：{1}（{2}）", en = "Event: {1} ({2})" },
+  prereq_short = { zh = "前置任务 {1} 个", en = "{1} prerequisite missions" },
+  cond_head2 = { zh = "触发/满足条件：", en = "Conditions:" },
+  cond_none = { zh = "脚本条件较复杂或随局势变化，详见游戏内提示。", en = "Script conditions are complex or situational; see the in-game tooltip." },
+  cond_none2 = { zh = "此条目没有额外触发条件。", en = "No extra trigger conditions." },
+  cond_origin = { zh = "获得方式：", en = "How to get it:" },
+  tags_line = { zh = "相关国家：{1}", en = "Countries: {1}" },
+  colon = { zh = "：", en = ": " },
+
+  c_and = { zh = " 且 ", en = " and " },
+  c_or_sep = { zh = " 或 ", en = " or " },
+  c_not = { zh = "非（{1}）", en = "not ({1})" },
+  c_tag = { zh = "需为 {1}（{2}）", en = "must be {1} ({2})" },
+  c_rel = { zh = "宗教：{1}", en = "Religion: {1}" },
+  c_relg = { zh = "宗教组：{1}", en = "Religion group: {1}" },
+  c_cul = { zh = "主流文化：{1}", en = "Primary culture: {1}" },
+  c_culg = { zh = "文化组：{1}", en = "Culture group: {1}" },
+  c_own = { zh = "拥有 {1}", en = "Own {1}" },
+  c_ownc = { zh = "核心持有 {1}", en = "Core on {1}" },
+  c_ownn = { zh = "本国或属国拥有 {1}", en = "Own or subject owns {1}" },
+  c_own_area = { zh = "拥有「{1}」区域全部省份", en = "Own every province in {1}" },
+  c_own_region = { zh = "拥有「{1}」区域全部省份", en = "Own every province in {1}" },
+  c_provstate = { zh = "{1} 设为州", en = "{1} is a state" },
+  c_ideafull = { zh = "点满理念组 {1}", en = "Complete idea group {1}" },
+  c_ideagroup = { zh = "拥有理念组 {1}", en = "Have idea group {1}" },
+  c_idea = { zh = "已点理念 {1}", en = "Idea {1}" },
+  c_reform = { zh = "政体改革：{1}", en = "Reform: {1}" },
+  c_priv = { zh = "已授予特权：{1}", en = "Privilege: {1}" },
+  c_age = { zh = "当前时代：{1}", en = "Age: {1}" },
+  c_mission = { zh = "已完成任务：{1}", en = "Mission completed: {1}" },
+  c_subject_t = { zh = "是附属国", en = "Is a subject" },
+  c_subject_f = { zh = "不是附属国", en = "Is not a subject" },
+  c_atwar_t = { zh = "处于战争中", en = "At war" },
+  c_atwar_f = { zh = "未处于战争", en = "At peace" },
+  c_emperor_t = { zh = "是神圣罗马帝国皇帝", en = "Is Holy Roman Emperor" },
+  c_emperor_f = { zh = "不是神圣罗马帝国皇帝", en = "Is not Holy Roman Emperor" },
+  c_dof_t = { zh = "是信仰守护者", en = "Is Defender of the Faith" },
+  c_dof_f = { zh = "不是信仰守护者", en = "Is not Defender of the Faith" },
+  c_exists = { zh = "{1} 存在", en = "{1} exists" },
+  c_rank = { zh = "政府等级 ≥ {1}", en = "Government rank ≥ {1}" },
+  c_year = { zh = "年份 ≥ {1}", en = "Year ≥ {1}" },
+  c_gmod = { zh = "{1} ≥ {2}", en = "{1} ≥ {2}" },
+  c_institution = { zh = "已接纳思潮：{1}", en = "Embraced institution: {1}" },
+  c_ahead_tech = { zh = "科技领先：{1}", en = "Ahead of time in {1}" },
+  c_ownnum = { zh = "拥有 {1} 个「{2}」省份", en = "Own {1} provinces in {2}" },
+  c_ownnum_plain = { zh = "拥有 {1} 个符合条件的省份", en = "Own {1} matching provinces" },
+  c_estate_loy = { zh = "{1} 忠诚度 ≥ {2}", en = "{1} loyalty ≥ {2}" },
+  c_estate_inf = { zh = "{1} 影响力 ≥ {2}", en = "{1} influence ≥ {2}" },
+  c_estate_privs = { zh = "{1} 特权数 ≥ {2}", en = "{1} privileges ≥ {2}" },
+  cs_tech_adm = { zh = "行政科技 ≥ {1}", en = "ADM tech ≥ {1}" },
+  cs_tech_dip = { zh = "外交科技 ≥ {1}", en = "DIP tech ≥ {1}" },
+  cs_tech_mil = { zh = "军事科技 ≥ {1}", en = "MIL tech ≥ {1}" },
+  cs_stability = { zh = "稳定度 ≥ {1}", en = "Stability ≥ {1}" },
+  cs_prestige = { zh = "威望 ≥ {1}", en = "Prestige ≥ {1}" },
+  cs_army_size = { zh = "陆军规模 ≥ {1}", en = "Army size ≥ {1}" },
+  cs_army_pct = { zh = "陆军规模 ≥ 兵力上限的 {1}", en = "Army size ≥ {1} of force limit" },
+  cs_navy_size = { zh = "海军规模 ≥ {1}", en = "Navy size ≥ {1}" },
+  cs_navy_pct = { zh = "海军规模 ≥ 上限的 {1}", en = "Navy size ≥ {1} of force limit" },
+  cs_naval_forcelimit = { zh = "海军上限 ≥ {1}", en = "Naval force limit ≥ {1}" },
+  cs_total_dev = { zh = "总发展度 ≥ {1}", en = "Total development ≥ {1}" },
+  cs_cities = { zh = "城市数 ≥ {1}", en = "Number of cities ≥ {1}" },
+  cs_treasury = { zh = "国库 ≥ {1}", en = "Treasury ≥ {1}" },
+  cs_army_trad = { zh = "陆军传统 ≥ {1}", en = "Army tradition ≥ {1}" },
+  cs_navy_trad = { zh = "海军传统 ≥ {1}", en = "Navy tradition ≥ {1}" },
+  cs_legitimacy = { zh = "正统性 ≥ {1}", en = "Legitimacy ≥ {1}" },
+  cs_rep_trad = { zh = "共和传统 ≥ {1}", en = "Republican tradition ≥ {1}" },
+  cs_devotion = { zh = "虔诚度 ≥ {1}", en = "Devotion ≥ {1}" },
+  cs_horde_unity = { zh = "部落团结 ≥ {1}", en = "Horde unity ≥ {1}" },
+  cs_meritocracy = { zh = "贤能值 ≥ {1}", en = "Meritocracy ≥ {1}" },
+  cs_corruption = { zh = "腐败度 ≤ {1}", en = "Corruption ≤ {1}" },
+  cs_manpower_pct = { zh = "人力 ≥ 上限的 {1}", en = "Manpower ≥ {1} of maximum" },
+  cs_monthly_income = { zh = "月收入 ≥ {1}", en = "Monthly income ≥ {1}" },
+  cs_loans = { zh = "贷款数 ≤ {1}", en = "Loans ≤ {1}" },
+  cs_crown_land = { zh = "王室领地 ≥ {1}", en = "Crown land ≥ {1}" },
+  cs_reform_level = { zh = "改革等级 ≥ {1}", en = "Reform level ≥ {1}" },
+  cs_hre_size = { zh = "帝国规模 ≥ {1}", en = "HRE size ≥ {1}" },
+  cs_allies = { zh = "盟友 ≥ {1}", en = "Allies ≥ {1}" },
+  cs_subjects = { zh = "附属国 ≥ {1}", en = "Subjects ≥ {1}" },
+  cs_heavy_ship = { zh = "重型战舰 ≥ {1}", en = "Heavy ships ≥ {1}" },
+  cs_light_ship = { zh = "轻型战舰 ≥ {1}", en = "Light ships ≥ {1}" },
+  cs_galley = { zh = "桨帆船 ≥ {1}", en = "Galleys ≥ {1}" },
+  cs_generals = { zh = "将领 ≥ {1}", en = "Generals ≥ {1}" },
+  cs_merchants = { zh = "商人团 ≥ {1}", en = "Merchants ≥ {1}" },
+  cs_monthly_adm = { zh = "月行政点 ≥ {1}", en = "Monthly ADM ≥ {1}" },
+  cs_monthly_dip = { zh = "月外交点 ≥ {1}", en = "Monthly DIP ≥ {1}" },
+  cs_monthly_mil = { zh = "月军事点 ≥ {1}", en = "Monthly MIL ≥ {1}" },
+  cs_reform_progress = { zh = "改革进度 ≥ {1}", en = "Reform progress ≥ {1}" },
+  cs_absolutism = { zh = "专制度 ≥ {1}", en = "Absolutism ≥ {1}" },
+  cs_innovativeness = { zh = "创新度 ≥ {1}", en = "Innovativeness ≥ {1}" },
+  cs_religious_unity = { zh = "宗教统一 ≥ {1}", en = "Religious unity ≥ {1}" },
+  cs_war_exhaustion = { zh = "厌战度 ≤ {1}", en = "War exhaustion ≤ {1}" },
+  cs_autonomy = { zh = "平均自治度 ≤ {1}", en = "Average autonomy ≤ {1}" },
+  cs_grown_dev = { zh = "发展度增长 ≥ {1}", en = "Development grown ≥ {1}" },
+  cs_grown_states = { zh = "新增设州 ≥ {1}", en = "States grown ≥ {1}" },
+  cs_capital_dev = { zh = "首都发展度 ≥ {1}", en = "Capital development ≥ {1}" },
+}
+for k, v in pairs(NEWP) do P[k] = v end
+
+-- ---------------------------------------------------------------------------
+-- Text helpers
+-- ---------------------------------------------------------------------------
+local function clip(s, n)
+  if not s then return "" end
+  local len = utf8.len(s)
+  if not len or len <= n then return s end
+  local i = utf8.offset(s, n + 1)
+  return s:sub(1, i - 1) .. "…"
+end
+M.clip = clip
+
+function M.join_tip(lines, max_lines, max_chars)
+  max_lines = max_lines or 12
+  max_chars = max_chars or 130
+  local out = {}
+  for i = 1, math.min(#(lines or {}), max_lines) do
+    out[#out + 1] = clip(tostring(lines[i]), max_chars)
+  end
+  if #(lines or {}) > max_lines then
+    out[#out + 1] = "…"
+  end
+  return table.concat(out, "\n")
+end
+
+local function prov_name(core, id, lang)
+  local p = core.provnames and core.provnames[tostring(id)]
+  if p then return M.pair(p, lang, tostring(id)) end
+  return tostring(id)
+end
+M.prov_name = prov_name
+
+local function lookup_name(key, ctx)
+  if not key then return "?" end
+  local core = ctx and ctx.core
+  local p = core and core.reqnames and core.reqnames[key]
+  if p then return M.pair(p, ctx.lang, key) end
+  local cat = ctx and ctx.catalog
+  if cat then
+    local t = cat.tags and cat.tags[key]
+    if t then return M.nm(t, ctx.lang) end
+    local ms = cat.missions and cat.missions[key]
+    if ms then return M.nm(ms, ctx.lang) end
+    local dc = cat.decisions and cat.decisions[key]
+    if dc then return M.nm(dc, ctx.lang) end
+    local md = cat.mods and cat.mods[key]
+    if md then return M.nm(md, ctx.lang) end
+    local tm = cat.tmods and cat.tmods[key]
+    if tm then return M.nm(tm, ctx.lang) end
+  end
+  local sys = ctx and ctx.systems
+  if sys then
+    local ig = sys.idea_groups and sys.idea_groups[key]
+    if ig then return M.nm(ig, ctx.lang) end
+    local po = sys.policies and sys.policies[key]
+    if po then return M.nm(po, ctx.lang) end
+    local rf = sys.reforms and sys.reforms[key]
+    if rf then return M.nm(rf, ctx.lang) end
+    local pv = sys.privileges and sys.privileges[key]
+    if pv then return M.nm(pv, ctx.lang) end
+    local tg = sys.triggered and sys.triggered[key]
+    if tg then return M.nm(tg, ctx.lang) end
+    local mn = sys.monuments and sys.monuments[key]
+    if mn then return M.nm(mn, ctx.lang) end
+    for _, a in pairs(sys.ages or {}) do
+      local ab = a.abilities and a.abilities[key]
+      if ab then return M.nm(ab, ctx.lang) end
+    end
+  end
+  return key
+end
+
+-- ---------------------------------------------------------------------------
+-- Trigger atoms rendered in the player's language
+-- ---------------------------------------------------------------------------
+local STAT_KEY = {
+  stability = "cs_stability", prestige = "cs_prestige", army_size = "cs_army_size", army_pct = "cs_army_pct",
+  navy_size = "cs_navy_size", navy_pct = "cs_navy_pct", naval_forcelimit = "cs_naval_forcelimit",
+  total_dev = "cs_total_dev", cities = "cs_cities", treasury = "cs_treasury", army_trad = "cs_army_trad",
+  navy_trad = "cs_navy_trad", legitimacy = "cs_legitimacy", rep_trad = "cs_rep_trad", devotion = "cs_devotion",
+  horde_unity = "cs_horde_unity", meritocracy = "cs_meritocracy", corruption = "cs_corruption",
+  manpower_pct = "cs_manpower_pct", monthly_income = "cs_monthly_income", loans = "cs_loans",
+  crown_land = "cs_crown_land", reform_level = "cs_reform_level", hre_size = "cs_hre_size", allies = "cs_allies",
+  subjects = "cs_subjects", heavy_ship = "cs_heavy_ship", light_ship = "cs_light_ship", galley = "cs_galley",
+  generals = "cs_generals", merchants = "cs_merchants", monthly_adm = "cs_monthly_adm",
+  monthly_dip = "cs_monthly_dip", monthly_mil = "cs_monthly_mil", reform_progress = "cs_reform_progress",
+  absolutism = "cs_absolutism", innovativeness = "cs_innovativeness", religious_unity = "cs_religious_unity",
+  war_exhaustion = "cs_war_exhaustion", autonomy = "cs_autonomy", grown_dev = "cs_grown_dev",
+  grown_states = "cs_grown_states", capital_dev = "cs_capital_dev",
+}
+local STAT_PCT = {
+  army_pct = true, navy_pct = true, manpower_pct = true, religious_unity = true, autonomy = true,
+}
+
+local function render_atom(a, ctx)
+  local lang, core = ctx.lang, ctx.core
+  local code = a[1]
+  if code == "tt" then
+    local p = core.trigloc and core.trigloc[a[2]]
+    if p then return M.pair(p, lang, a[2]) end
+    return nil
+  elseif code == "or" then
+    local parts = {}
+    for _, b in ipairs(a[2] or {}) do
+      local sub = {}
+      for _, x in ipairs(b) do
+        local s = render_atom(x, ctx)
+        if s and s ~= "" then sub[#sub + 1] = s end
+      end
+      if #sub > 0 then parts[#parts + 1] = table.concat(sub, M.t(lang, "c_and")) end
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, M.t(lang, "c_or_sep"))
+  elseif code == "not" then
+    local sub = {}
+    for _, x in ipairs(a[2] or {}) do
+      local s = render_atom(x, ctx)
+      if s and s ~= "" then sub[#sub + 1] = s end
+    end
+    if #sub == 0 then return nil end
+    return M.t(lang, "c_not", table.concat(sub, M.t(lang, "c_and")))
+  elseif code == "tag" then
+    return M.t(lang, "c_tag", M.tag_name(ctx.catalog, a[2], lang), a[2])
+  elseif code == "rel" then return M.t(lang, "c_rel", lookup_name(a[2], ctx))
+  elseif code == "relg" then return M.t(lang, "c_relg", lookup_name(a[2], ctx))
+  elseif code == "cul" then return M.t(lang, "c_cul", lookup_name(a[2], ctx))
+  elseif code == "culg" then return M.t(lang, "c_culg", lookup_name(a[2], ctx))
+  elseif code == "own" then return M.t(lang, "c_own", prov_name(core, a[2], lang))
+  elseif code == "ownc" then return M.t(lang, "c_ownc", prov_name(core, a[2], lang))
+  elseif code == "ownn" then return M.t(lang, "c_ownn", prov_name(core, a[2], lang))
+  elseif code == "own_area" then return M.t(lang, "c_own_area", lookup_name(a[2], ctx))
+  elseif code == "own_region" then return M.t(lang, "c_own_region", lookup_name(a[2], ctx))
+  elseif code == "provstate" then return M.t(lang, "c_provstate", prov_name(core, a[2], lang))
+  elseif code == "tech" then
+    local map = { adm = "cs_tech_adm", dip = "cs_tech_dip", mil = "cs_tech_mil" }
+    return M.t(lang, map[a[2]] or "cs_tech_adm", a[3])
+  elseif code == "stat" then
+    local key = STAT_KEY[a[2]]
+    if not key then return nil end
+    local v = a[3]
+    local txt = STAT_PCT[a[2]] and (M.fmt_num(v * 100) .. "%") or M.fmt_num(v)
+    return M.t(lang, key, txt)
+  elseif code == "ideafull" then return M.t(lang, "c_ideafull", lookup_name(a[2], ctx))
+  elseif code == "ideagroup" then return M.t(lang, "c_ideagroup", lookup_name(a[2], ctx))
+  elseif code == "idea" then return M.t(lang, "c_idea", lookup_name(a[2], ctx))
+  elseif code == "reform" then return M.t(lang, "c_reform", lookup_name(a[2], ctx))
+  elseif code == "priv" then return M.t(lang, "c_priv", lookup_name(a[2], ctx))
+  elseif code == "age" then return M.t(lang, "c_age", lookup_name(a[2], ctx))
+  elseif code == "mission" then return M.t(lang, "c_mission", lookup_name(a[2], ctx))
+  elseif code == "subject" then return M.t(lang, a[2] and "c_subject_t" or "c_subject_f")
+  elseif code == "atwar" then return M.t(lang, a[2] and "c_atwar_t" or "c_atwar_f")
+  elseif code == "emperor" then return M.t(lang, a[2] and "c_emperor_t" or "c_emperor_f")
+  elseif code == "dof" then return M.t(lang, a[2] and "c_dof_t" or "c_dof_f")
+  elseif code == "exists" then return M.t(lang, "c_exists", lookup_name(a[2], ctx))
+  elseif code == "rank" then return M.t(lang, "c_rank", a[2])
+  elseif code == "year" then return M.t(lang, "c_year", a[2])
+  elseif code == "gmod" then
+    local nm = M.pair(core.fxnames and core.fxnames[a[2]], lang, a[2])
+    local unit = (core.units and core.units[a[2]]) or "pct"
+    return M.t(lang, "c_gmod", nm, M.fmt_val(unit, a[3], true))
+  elseif code == "institution" then return M.t(lang, "c_institution", lookup_name(a[2], ctx))
+  elseif code == "ahead_tech" then
+    local map = { adm = "cs_tech_adm", dip = "cs_tech_dip", mil = "cs_tech_mil" }
+    local nm = M.t(lang, map[a[2]] or "cs_tech_adm", "?")
+    return M.t(lang, "c_ahead_tech", nm)
+  elseif code == "ownnum" then
+    if a[3] and a[3] ~= "" and a[4] and a[4] ~= "" then
+      local nm = lookup_name(a[4], ctx)
+      return M.t(lang, "c_ownnum", a[2], nm)
+    end
+    return M.t(lang, "c_ownnum_plain", a[2])
+  elseif code == "estate_loy" then return M.t(lang, "c_estate_loy", lookup_name(a[2], ctx), a[3])
+  elseif code == "estate_inf" then return M.t(lang, "c_estate_inf", lookup_name(a[2], ctx), a[3])
+  elseif code == "estate_privs" then return M.t(lang, "c_estate_privs", lookup_name(a[2], ctx), a[3])
+  end
+  return nil
+end
+
+function M.cond_lines(atoms, ctx)
+  local out = {}
+  for _, a in ipairs(atoms or {}) do
+    local s = render_atom(a, ctx)
+    if s and s ~= "" then out[#out + 1] = s end
+  end
+  return out
+end
+
+function M.cond_text(atoms, ctx, sep)
+  local ls = M.cond_lines(atoms, ctx)
+  return table.concat(ls, sep or M.t(ctx.lang, "c_and"))
+end
+
+-- ---------------------------------------------------------------------------
+-- Permanent modifier details, source conditions and tooltips
+-- ---------------------------------------------------------------------------
+function M.mod_detail(ctx, key, held)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local e = cat.mods[key] or {}
+  local op, cl = lang == "zh" and "（" or "(", lang == "zh" and "）" or ")"
+  local lines = {}
+  lines[#lines + 1] = M.t(lang, "fx_head")
+  for _, l in ipairs(M.fx_lines(e.fx, core, lang)) do lines[#lines + 1] = l end
+  lines[#lines + 1] = M.t(lang, "src_head")
+  local any = false
+  for _, s in ipairs(M.src_list(e, cat, lang)) do
+    any = true
+    local text
+    if s.kind == "m" then
+      local m = cat.missions[s.id]
+      local conds = m and m.cond and M.cond_lines(m.cond, ctx) or {}
+      local tail = #conds > 0 and (" — " .. table.concat(conds, M.t(lang, "c_and"))) or ""
+      local pre = (m and m.req and #m.req > 0) and (op .. M.t(lang, "prereq_short", #m.req) .. cl) or ""
+      text = "• " .. M.t(lang, "src_mission", s.name) .. pre .. tail
+    elseif s.kind == "d" then
+      local d = cat.decisions[s.id]
+      local conds = d and d.cond and M.cond_lines(d.cond, ctx) or {}
+      local tail = #conds > 0 and (" — " .. table.concat(conds, M.t(lang, "c_and"))) or ""
+      text = "• " .. M.t(lang, "src_decision", s.name) .. tail
+    else
+      local ev = cat.events and cat.events[s.id]
+      local nm = ev and M.nm(ev, lang) or s.id
+      text = "• " .. M.t(lang, "src_event_named", nm, tostring(s.id))
+      local conds = ev and ev.cond and M.cond_lines(ev.cond, ctx) or {}
+      if #conds > 0 then
+        text = text .. " — " .. table.concat(conds, M.t(lang, "c_and"))
+      else
+        text = text .. " — " .. M.t(lang, "how_event_chain")
+      end
+    end
+    if #s.tags > 0 then
+      local tn = {}
+      for i = 1, math.min(#s.tags, 4) do tn[#tn + 1] = M.tag_name(cat, s.tags[i], lang) end
+      text = text .. op .. table.concat(tn, M.t(lang, "list_sep")) .. cl
+    end
+    lines[#lines + 1] = text
+    if #lines >= 16 then break end
+  end
+  if not any then lines[#lines + 1] = "• " .. M.t(lang, "dash") end
+  if e.rm and e.rm > 0 then lines[#lines + 1] = M.t(lang, "rm_note", e.rm) end
+  return { title = M.nm(e, lang), lines = lines }
+end
+
+function M.mod_tooltip(ctx, key, held, prefix)
+  local info = M.mod_detail(ctx, key, held)
+  local lines = {}
+  if prefix then lines[#lines + 1] = prefix end
+  for _, l in ipairs(info.lines) do lines[#lines + 1] = l end
+  return M.join_tip(lines, 12, 120)
+end
+
+function M.now_detail(row, catalog, core, lang, held)
+  local ctx = { catalog = catalog, core = core, lang = lang }
+  local info = M.mod_detail(ctx, row.key, held)
+  local lines = {}
+  if row.permanent then
+    lines[#lines + 1] = M.t(lang, "perm")
+  else
+    lines[#lines + 1] = M.t(lang, "timed", M.fmt_date(row.expires))
+  end
+  for _, l in ipairs(info.lines) do lines[#lines + 1] = l end
+  return { title = info.title, lines = lines }
+end
+
+-- ---------------------------------------------------------------------------
+-- Rewards summary (missions / decisions)
+-- ---------------------------------------------------------------------------
+function M.reward_short(e, catalog, core, lang)
+  local parts = {}
+  local perm = e.perm or {}
+  if #perm > 0 then
+    local names = {}
+    for i = 1, math.min(#perm, 2) do
+      local me = catalog.mods[perm[i]]
+      names[#names + 1] = me and M.nm(me, lang) or perm[i]
+    end
+    local s = M.t(lang, "perm_tag", table.concat(names, M.t(lang, "list_sep")))
+    if #perm > 2 then s = s .. M.t(lang, "more", #perm - 2) end
+    parts[#parts + 1] = s
+  end
+  local target = e.form or (e.chg and e.chg[1])
+  if target then parts[#parts + 1] = M.t(lang, "form_tag", M.tag_name(catalog, target, lang)) end
+  local temps = dedupe_temp(e.temp)
+  if #temps > 0 then parts[#parts + 1] = M.t(lang, "temp_tag", #temps) end
+  local rn = res_names(e, lang)
+  if #rn > 0 then parts[#parts + 1] = table.concat(rn, M.t(lang, "list_sep")) end
+  if #parts == 0 then return M.t(lang, "dash") end
+  return table.concat(parts, M.t(lang, "sep"))
+end
+
+function M.mission_detail(ctx, key, held)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local e = cat.missions[key] or {}
+  local lines = {}
+  lines[#lines + 1] = M.t(lang, "kind_m")
+  M.push_reward_lines(lines, e, ctx, held)
+  if e.req and #e.req > 0 then
+    local names = {}
+    for _, rk in ipairs(e.req) do
+      local re = cat.missions[rk]
+      names[#names + 1] = re and M.nm(re, lang) or rk
+    end
+    lines[#lines + 1] = M.t(lang, "prereq_head") .. table.concat(names, M.t(lang, "list_sep"))
+  end
+  local conds = M.cond_lines(e.cond, ctx)
+  lines[#lines + 1] = M.t(lang, "cond_head2")
+  if #conds > 0 then
+    for i = 1, math.min(#conds, 8) do lines[#lines + 1] = "• " .. clip(conds[i], 110) end
+    if #conds > 8 then lines[#lines + 1] = "• " .. M.t(lang, "more_items", #conds - 8) end
+  else
+    lines[#lines + 1] = "• " .. M.t(lang, "cond_none")
+  end
+  if e.tags and #e.tags > 0 then
+    local tn = {}
+    for i = 1, math.min(#e.tags, 6) do tn[#tn + 1] = M.tag_name(cat, e.tags[i], lang) end
+    lines[#lines + 1] = M.t(lang, "tags_line", table.concat(tn, M.t(lang, "list_sep")))
+  end
+  return { title = M.nm(e, lang), lines = lines }
+end
+
+function M.push_reward_lines(lines, e, ctx, held)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local perm = e.perm or {}
+  if #perm > 0 then
+    lines[#lines + 1] = M.t(lang, "perm_head")
+    for _, pk in ipairs(perm) do
+      local me = cat.mods[pk]
+      local nm = me and M.nm(me, lang) or pk
+      local fx = me and me.fx
+      local mark = (held and held[pk]) and M.t(lang, "held_mark") or ""
+      lines[#lines + 1] = "• " .. nm .. mark .. M.t(lang, "colon") .. M.fx_summary(fx, core, lang, 4)
+    end
+  end
+  local temps = dedupe_temp(e.temp)
+  if #temps > 0 then
+    lines[#lines + 1] = M.t(lang, "temp_head")
+    for i = 1, math.min(#temps, 6) do
+      local t = temps[i]
+      local te = cat.tmods and cat.tmods[t.key]
+      local nm = te and M.nm(te, lang) or t.key
+      lines[#lines + 1] = "• " .. nm .. "（" .. M.t(lang, "days", t.days) .. "）"
+    end
+    if #temps > 6 then lines[#lines + 1] = "• " .. M.t(lang, "more_items", #temps - 6) end
+  end
+  local rn = res_names(e, lang)
+  if #rn > 0 then lines[#lines + 1] = M.t(lang, "res_head") .. table.concat(rn, M.t(lang, "list_sep")) end
+  local target = e.form or (e.chg and e.chg[1])
+  if target then
+    lines[#lines + 1] = M.t(lang, "form_head_one", M.tag_name(cat, target, lang) .. "（" .. target .. "）")
+    local te = cat.tags and cat.tags[target]
+    if te and te.egt == 1 then lines[#lines + 1] = M.t(lang, "egt_note") end
+  end
+end
+
+function M.decision_detail(ctx, key, held)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local e = cat.decisions[key] or {}
+  local lines = {}
+  lines[#lines + 1] = M.t(lang, "kind_d")
+  M.push_reward_lines(lines, e, ctx, held)
+  if e.form then
+    local form = M.pick_formable(cat, e.form, nil)
+    if form then
+      lines[#lines + 1] = M.t(lang, "form_head", form[lang == "zh" and "zh" or "en"] or form.decision)
+      for _, l in ipairs(M.req_lines(form.req, cat, core, lang)) do lines[#lines + 1] = l end
+    end
+  end
+  local conds = M.cond_lines(e.cond, ctx)
+  if #conds > 0 then
+    lines[#lines + 1] = M.t(lang, "cond_head2")
+    for i = 1, math.min(#conds, 8) do lines[#lines + 1] = "• " .. clip(conds[i], 110) end
+    if #conds > 8 then lines[#lines + 1] = "• " .. M.t(lang, "more_items", #conds - 8) end
+  end
+  if e.tags and #e.tags > 0 then
+    local tn = {}
+    for i = 1, math.min(#e.tags, 6) do tn[#tn + 1] = M.tag_name(cat, e.tags[i], lang) end
+    lines[#lines + 1] = M.t(lang, "tags_line", table.concat(tn, M.t(lang, "list_sep")))
+  end
+  return { title = M.nm(e, lang), lines = lines }
+end
+
+-- ---------------------------------------------------------------------------
+-- Triggerable modifier count for the entry icon
+-- ---------------------------------------------------------------------------
+function M.triggerable_count(rows)
+  local n = 0
+  for _, r in ipairs(rows or {}) do
+    if r.can then n = n + 1 end
+  end
+  return n
+end
+
+-- ---------------------------------------------------------------------------
+-- Community route: totals and tooltips
+-- ---------------------------------------------------------------------------
+function M.route_reward_counts(route, idx)
+  local nm, nd = 0, 0
+  for _, t in ipairs(route.tags or {}) do
+    nm = nm + #(idx and idx.missions[t] or {})
+    nd = nd + #(idx and idx.decisions[t] or {})
+  end
+  return nm, nd
+end
+
+function M.route_hint_full(lang, route, idx)
+  local nm, nd = M.route_reward_counts(route, idx)
+  return M.nm(route, lang) .. "\n" .. (route[lang == "zh" and "note_zh" or "note_en"] or "")
+    .. "\n" .. M.t(lang, "route_sum", #(route.tags or {}), nm, nd)
+end
+
+function M.route_tooltip(row, ctx, idx, cur_tag, held)
+  local info = M.route_detail(row, ctx.catalog, ctx.core, ctx.lang, idx, cur_tag, held)
+  return M.join_tip(info.lines, 12, 120)
+end
+
+-- ---------------------------------------------------------------------------
+-- Custom route planning
+-- ---------------------------------------------------------------------------
+function M.custom_init(custom, cur_tag)
+  if type(custom) ~= "table" then custom = {} end
+  if type(custom.steps) ~= "table" then custom.steps = {} end
+  local clean = {}
+  for _, st in ipairs(custom.steps) do
+    if type(st) == "table" and type(st.tag) == "string" and st.tag ~= "" then
+      clean[#clean + 1] = st
+    end
+  end
+  custom.steps = clean
+  if #custom.steps == 0 and cur_tag and cur_tag ~= "" then
+    custom.steps[1] = { tag = cur_tag, year = 1444, mods = {} }
+  end
+  for _, st in ipairs(custom.steps) do
+    if type(st.mods) ~= "table" then st.mods = {} end
+    local y = tonumber(st.year) or 1444
+    if y < 1444 then y = 1444 end
+    if y > 1821 then y = 1821 end
+    st.year = math.floor(y)
+  end
+  custom.sel = math.floor(tonumber(custom.sel) or 1)
+  if custom.sel < 1 then custom.sel = 1 end
+  if custom.sel > #custom.steps then custom.sel = #custom.steps end
+  if custom.sel < 1 then custom.sel = 1 end
+  custom.mode = custom.mode == "add" and "add" or "mods"
+  return custom
+end
+
+function M.custom_step(custom)
+  if not custom or not custom.steps then return nil, 0 end
+  local i = custom.sel or 1
+  return custom.steps[i], i
+end
+
+function M.custom_used(custom)
+  local used = {}
+  for _, st in ipairs(custom and custom.steps or {}) do used[st.tag] = true end
+  return used
+end
+
+function M.custom_targets(from_tag, ctx, used)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local out = {}
+  if not from_tag or from_tag == "" then return out end
+  local te = cat.tags and cat.tags[from_tag]
+  if te and te.egt == 1 then return out end
+  for tag, list in pairs(cat.formables or {}) do
+    if not (used and used[tag]) and list and #list > 0 then
+      local form = M.pick_formable(cat, tag, from_tag)
+      if form then
+        local req = form.req or {}
+        local nt = req.need_tags or {}
+        local ok = (#nt == 0)
+        if not ok then
+          for _, x in ipairs(nt) do if x == from_tag then ok = true end end
+        end
+        if ok then
+          local ti = cat.tags and cat.tags[tag] or {}
+          out[#out + 1] = {
+            tag = tag, name = M.tag_name(cat, tag, lang), egt = ti.egt == 1, form = form,
+            req_short = M.req_short(req, cat, core, lang),
+          }
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.egt ~= b.egt then return not a.egt end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.tag < b.tag
+  end)
+  return out
+end
+
+function M.custom_target_tip(t, ctx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local lines = { t.name .. " (" .. t.tag .. ")" }
+  if t.form then
+    lines[#lines + 1] = M.t(lang, "form_head", t.form[lang == "zh" and "zh" or "en"] or t.form.decision)
+    for _, l in ipairs(M.req_lines(t.form.req, cat, core, lang)) do lines[#lines + 1] = l end
+  end
+  if t.egt then lines[#lines + 1] = M.t(lang, "egt_note") end
+  return M.join_tip(lines, 14, 120)
+end
+
+function M.custom_mod_pool(step, ctx, idx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local out, seen = {}, {}
+  local function add_mod(pk, kind, srcname)
+    if not pk or seen[pk] then return end
+    local e = cat.mods and cat.mods[pk]
+    if not e then return end
+    seen[pk] = true
+    out[#out + 1] = {
+      key = pk, name = M.nm(e, lang), fx_short = M.fx_summary(e.fx, core, lang, 2),
+      cat = e.cat or "other", kind = kind, src = srcname,
+    }
+  end
+  local tag = step and step.tag
+  if not tag then return out end
+  for _, mk in ipairs(idx and idx.missions[tag] or {}) do
+    local me = cat.missions[mk]
+    if me then
+      for _, pk in ipairs(me.perm or {}) do add_mod(pk, "m", M.nm(me, lang)) end
+    end
+  end
+  for _, dk in ipairs(idx and idx.decisions[tag] or {}) do
+    local de = cat.decisions[dk]
+    if de then
+      for _, pk in ipairs(de.perm or {}) do add_mod(pk, "d", M.nm(de, lang)) end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+  end)
+  return out
+end
+
+function M.custom_summary(custom, ctx, idx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local total, uniq, combined = 0, {}, {}
+  for _, st in ipairs(custom and custom.steps or {}) do
+    for pk in pairs(st.mods or {}) do
+      total = total + 1
+      if not uniq[pk] then
+        uniq[pk] = true
+        local e = cat.mods and cat.mods[pk]
+        if e and e.fx then
+          for k, v in pairs(e.fx) do
+            if type(v) == "number" then combined[k] = (combined[k] or 0) + v end
+          end
+        end
+      end
+    end
+  end
+  local u = 0
+  for _ in pairs(uniq) do u = u + 1 end
+  local fx_text = ""
+  if next(combined) then fx_text = M.fx_summary(combined, core, lang, 4) end
+  local warns = {}
+  local steps = custom and custom.steps or {}
+  for i, st in ipairs(steps) do
+    local t = cat.tags and cat.tags[st.tag]
+    if t and t.egt == 1 and i < #steps then
+      warns[#warns + 1] = M.t(lang, "custom_warn_egt", i, M.tag_name(cat, st.tag, lang))
+    end
+    if i > 1 then
+      local prev = steps[i - 1]
+      local form = M.pick_formable(cat, st.tag, prev.tag)
+      if not form then
+        warns[#warns + 1] = M.t(lang, "custom_warn_order", i, M.tag_name(cat, st.tag, lang), i - 1, M.tag_name(cat, prev.tag, lang))
+      else
+        local nt = (form.req and form.req.need_tags) or {}
+        if #nt > 0 then
+          local ok = false
+          for _, x in ipairs(nt) do if x == prev.tag then ok = true end end
+          if not ok then
+            local names = {}
+            for _, x in ipairs(nt) do names[#names + 1] = M.tag_name(cat, x, lang) end
+            warns[#warns + 1] = M.t(lang, "custom_warn_order_head", i, M.tag_name(cat, st.tag, lang), table.concat(names, M.t(lang, "list_sep")))
+          end
+        end
+      end
+    end
+  end
+  return { n = #steps, total = total, unique = u, fx_text = fx_text, warns = warns }
+end
+
+function M.custom_summary_text(custom, ctx, idx)
+  local cat, lang = ctx.catalog, ctx.lang
+  local steps = custom and custom.steps or {}
+  local s = M.custom_summary(custom, ctx, idx)
+  local lines = {}
+  lines[#lines + 1] = M.t(lang, "custom_sum_steps", s.n, s.total, s.unique)
+  local st, i = M.custom_step(custom)
+  if st then
+    lines[#lines + 1] = M.t(lang, "custom_sum_sel", i, M.tag_name(cat, st.tag, lang), st.tag, st.year)
+  end
+  if custom and custom.mode == "add" then
+    lines[#lines + 1] = M.t(lang, "custom_sum_addmode")
+  end
+  if s.fx_text ~= "" then
+    lines[#lines + 1] = clip(M.t(lang, "custom_sum_fx", s.fx_text), 95)
+  else
+    lines[#lines + 1] = M.t(lang, "custom_sum_none")
+  end
+  for _, w in ipairs(s.warns) do lines[#lines + 1] = clip(w, 95) end
+  return table.concat(lines, "\n")
+end
+
+function M.custom_step_text(step, i, catalog, lang, selected)
+  local arrow = selected and M.t(lang, "custom_step_arrow") or ""
+  local nm = M.tag_name(catalog, step.tag, lang)
+  local n = 0
+  for _ in pairs(step.mods or {}) do n = n + 1 end
+  return M.t(lang, "custom_step_fmt", arrow, i, nm, step.tag, step.year, n)
+end
+
+function M.custom_step_tip(step, i, custom, ctx, idx)
+  local cat, core, lang = ctx.catalog, ctx.core, ctx.lang
+  local lines = {}
+  local nm = M.tag_name(cat, step.tag, lang)
+  lines[#lines + 1] = M.t(lang, "custom_step_tip_head", nm, step.tag, i, step.year)
+  if i > 1 then
+    local prev = custom.steps[i - 1]
+    local form = M.pick_formable(cat, step.tag, prev.tag)
+    lines[#lines + 1] = M.t(lang, "custom_step_tip_req", M.tag_name(cat, prev.tag, lang))
+    if form then
+      lines[#lines + 1] = M.t(lang, "form_head", form[lang == "zh" and "zh" or "en"] or form.decision)
+      for _, l in ipairs(M.req_lines(form.req, cat, core, lang)) do lines[#lines + 1] = l end
+    else
+      lines[#lines + 1] = "• " .. M.t(lang, "form_none")
+    end
+  else
+    lines[#lines + 1] = M.t(lang, "custom_step_tip_none")
+  end
+  local keys = {}
+  for pk in pairs(step.mods or {}) do keys[#keys + 1] = pk end
+  table.sort(keys)
+  if #keys > 0 then
+    lines[#lines + 1] = M.t(lang, "custom_step_tip_mods", #keys)
+    for i2 = 1, math.min(#keys, 10) do
+      local e = cat.mods[keys[i2]]
+      lines[#lines + 1] = "• " .. (e and M.nm(e, lang) or keys[i2]) .. M.t(lang, "colon") .. M.fx_summary(e and e.fx, core, lang, 2)
+    end
+    if #keys > 10 then lines[#lines + 1] = "• " .. M.t(lang, "more_items", #keys - 10) end
+  else
+    lines[#lines + 1] = M.t(lang, "custom_step_tip_nomod")
+  end
+  local nxt = M.custom_targets(step.tag, ctx, M.custom_used(custom))
+  if #nxt > 0 then lines[#lines + 1] = M.t(lang, "custom_step_tip_next", #nxt) end
+  return M.join_tip(lines, 14, 120)
+end
+
+function M.custom_toggle(custom, key)
+  local st = M.custom_step(custom)
+  if not st or not key then return end
+  st.mods = st.mods or {}
+  if st.mods[key] then st.mods[key] = nil else st.mods[key] = true end
+end
+
+function M.custom_add(custom, tag)
+  if not custom or not tag or tag == "" then return end
+  local cur = M.custom_step(custom)
+  local year = cur and cur.year or 1444
+  custom.steps[#custom.steps + 1] = { tag = tag, year = year, mods = {} }
+  custom.sel = #custom.steps
+  custom.mode = "mods"
+end
+
+function M.custom_move(custom, dir)
+  local i = custom.sel or 1
+  local j = i + dir
+  if j < 1 or j > #custom.steps then return end
+  custom.steps[i], custom.steps[j] = custom.steps[j], custom.steps[i]
+  custom.sel = j
+end
+
+function M.custom_delete(custom)
+  local i = custom.sel or 1
+  if i < 1 or i > #custom.steps then return end
+  table.remove(custom.steps, i)
+  if custom.sel > #custom.steps then custom.sel = #custom.steps end
+  if custom.sel < 1 then custom.sel = 1 end
+  custom.mode = "mods"
+end
+
+function M.custom_year(custom, delta)
+  local st = M.custom_step(custom)
+  if not st then return end
+  local y = (tonumber(st.year) or 1444) + delta
+  if y < 1444 then y = 1444 end
+  if y > 1821 then y = 1821 end
+  st.year = y
+end
+
+-- ---------------------------------------------------------------------------
+-- Browse: every catalogued effect with its trigger conditions
+-- ---------------------------------------------------------------------------
+M.BROWSE_CATS = { "mods", "missions", "decisions", "ideas", "policies", "reforms", "ages", "privileges",
+                  "triggered", "monuments", "ni", "tmods" }
+
+local BK_KEY = {
+  mods = "bk_mods", missions = "bk_missions", decisions = "bk_decisions", ideas = "bk_ideas",
+  policies = "bk_policies", reforms = "bk_reforms", ages = "bk_ages", privileges = "bk_privileges",
+  triggered = "bk_triggered", monuments = "bk_monuments", ni = "bk_ni", tmods = "bk_tmods",
+}
+function M.browse_cat_label(lang, cat)
+  return M.t(lang, BK_KEY[cat] or "bk_mods")
+end
+
+function M.browse_keys(catalog, systems, cat_id, fxcat, lang)
+  local out = {}
+  local function want(c)
+    return fxcat == "all" or (c or "other") == fxcat
+  end
+  local function add(id, name)
+    out[#out + 1] = { id = id, name = name }
+  end
+  if cat_id == "mods" then
+    for key, e in pairs(catalog.mods or {}) do
+      if want(e.cat) then add("mod:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "missions" then
+    for key, e in pairs(catalog.missions or {}) do
+      if want(e.cat) then add("mis:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "decisions" then
+    for key, e in pairs(catalog.decisions or {}) do
+      if want(e.cat) then add("dec:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "ideas" then
+    for gkey, g in pairs(systems.idea_groups or {}) do
+      if want(g.cat) then
+        local gn = M.nm(g, lang)
+        add("idea:" .. gkey .. "#0", gn .. " · " .. M.t(lang, "sk_ideabonus"))
+        for i, idea in ipairs(g.ideas or {}) do
+          add("idea:" .. gkey .. "#" .. i, M.nm(idea, lang) .. " · " .. gn)
+        end
+      end
+    end
+  elseif cat_id == "policies" then
+    for key, e in pairs(systems.policies or {}) do
+      if want(e.cat2) then add("pol:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "reforms" then
+    for key, e in pairs(systems.reforms or {}) do
+      if want(e.cat) then add("ref:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "ages" then
+    for ak, a in pairs(systems.ages or {}) do
+      for bk, ab in pairs(a.abilities or {}) do
+        if want(ab.cat) then add("age:" .. ak .. "#" .. bk, M.nm(ab, lang) .. " · " .. M.nm(a, lang)) end
+      end
+    end
+  elseif cat_id == "privileges" then
+    for key, e in pairs(systems.privileges or {}) do
+      if want(e.cat) then add("priv:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "triggered" then
+    for key, e in pairs(systems.triggered or {}) do
+      if want(e.cat) then add("trig:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "monuments" then
+    for key, e in pairs(systems.monuments or {}) do
+      if want(e.cat) then add("mon:" .. key, M.nm(e, lang)) end
+    end
+  elseif cat_id == "ni" then
+    for tag, te in pairs(catalog.tags or {}) do
+      if te.ni and want(te.nicat) then add("ni:" .. tag, M.nm(te, lang) .. " (" .. tag .. ")") end
+    end
+  elseif cat_id == "tmods" then
+    for key, e in pairs(catalog.tmods or {}) do
+      if want(e.cat) then add("tmod:" .. key, M.nm(e, lang)) end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.name ~= b.name then return a.name < b.name end
+    return a.id < b.id
+  end)
+  return out
+end
+
+local function sorted_keys(t)
+  local ks = {}
+  for k in pairs(t or {}) do ks[#ks + 1] = k end
+  table.sort(ks)
+  return ks
+end
+
+function M.browse_row(id, ctx, held)
+  local cat, sys, core, lang = ctx.catalog, ctx.systems, ctx.core, ctx.lang
+  local kind, rest = tostring(id):match("^(%a+):(.+)$")
+  local row = { id = id, name = "?", fx_text = M.t(lang, "dash"), how_text = M.t(lang, "dash") }
+  local detail = { title = "?", lines = {} }
+  local lines = {}
+  local function fx_lines(fx)
+    for _, l in ipairs(M.fx_lines(fx, core, lang)) do lines[#lines + 1] = l end
+  end
+  if kind == "mod" then
+    local e = cat.mods[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    row.how_text = clip(M.src_text(e, cat, lang), 44)
+    local info = M.mod_detail(ctx, rest, held)
+    detail = { title = info.title, lines = info.lines }
+  elseif kind == "mis" then
+    local e = cat.missions[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.reward_short(e, cat, core, lang)
+    if e.tags and #e.tags > 0 then
+      local tn = {}
+      for i = 1, math.min(#e.tags, 2) do tn[#tn + 1] = M.tag_name(cat, e.tags[i], lang) end
+      row.how_text = clip(M.t(lang, "how_mission_tag", table.concat(tn, M.t(lang, "list_sep"))), 36)
+    else
+      row.how_text = M.t(lang, "how_mission_generic")
+    end
+    local info = M.mission_detail(ctx, rest, held)
+    detail = { title = info.title, lines = info.lines }
+  elseif kind == "dec" then
+    local e = cat.decisions[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.reward_short(e, cat, core, lang)
+    if e.form then
+      row.how_text = clip(M.t(lang, "how_decision_form", M.tag_name(cat, e.form, lang)), 36)
+    else
+      row.how_text = M.t(lang, "how_decision")
+    end
+    local info = M.decision_detail(ctx, rest, held)
+    detail = { title = info.title, lines = info.lines }
+  elseif kind == "idea" then
+    local gkey, idxs = tostring(rest):match("^(.+)#(%d+)$")
+    local g = gkey and sys.idea_groups and sys.idea_groups[gkey]
+    local idx = tonumber(idxs) or 0
+    if g then
+      local gn = M.nm(g, lang)
+      if idx == 0 then
+        row.name = gn .. " · " .. M.t(lang, "sk_ideabonus")
+        row.fx_text = M.fx_summary(g.bonus, core, lang, 3)
+        row.how_text = M.t(lang, "how_idea_bonus", gn)
+        lines[#lines + 1] = M.t(lang, "sk_ideabonus") .. " · " .. gn
+        fx_lines(g.bonus)
+        lines[#lines + 1] = M.t(lang, "how_ideabonus")
+      else
+        local idea = g.ideas and g.ideas[idx]
+        if idea then
+          row.name = M.nm(idea, lang)
+          row.fx_text = M.fx_summary(idea.fx, core, lang, 3)
+          row.how_text = clip(gn, 36)
+          lines[#lines + 1] = M.t(lang, "sk_idea") .. " · " .. gn
+          fx_lines(idea.fx)
+          lines[#lines + 1] = M.t(lang, "how_idea")
+        end
+      end
+      detail = { title = row.name, lines = lines }
+    end
+  elseif kind == "pol" then
+    local e = sys.policies and sys.policies[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    local reqs = {}
+    for _, rg in ipairs(e.req or {}) do
+      local ig = sys.idea_groups and sys.idea_groups[rg]
+      reqs[#reqs + 1] = ig and M.nm(ig, lang) or rg
+    end
+    if #reqs > 0 then
+      row.how_text = clip(M.t(lang, "how_policy_req", table.concat(reqs, M.t(lang, "list_sep"))), 40)
+    else
+      row.how_text = M.t(lang, "how_policy_plain")
+    end
+    lines[#lines + 1] = M.t(lang, "sk_policy")
+    fx_lines(e.fx)
+    if #reqs > 0 then lines[#lines + 1] = M.t(lang, "how_policy_req", table.concat(reqs, M.t(lang, "list_sep"))) end
+    lines[#lines + 1] = M.t(lang, "how_policy")
+    detail = { title = row.name, lines = lines }
+  elseif kind == "ref" then
+    local e = sys.reforms and sys.reforms[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    row.how_text = M.t(lang, "how_reform_plain")
+    lines[#lines + 1] = M.t(lang, "sk_reform")
+    fx_lines(e.fx)
+    lines[#lines + 1] = M.t(lang, "how_reform")
+    detail = { title = row.name, lines = lines }
+  elseif kind == "age" then
+    local ak, bk = tostring(rest):match("^([^#]+)#(.+)$")
+    local a = ak and sys.ages and sys.ages[ak]
+    local ab = a and a.abilities and a.abilities[bk]
+    if ab then
+      row.name = M.nm(ab, lang)
+      row.fx_text = M.fx_summary(ab.fx, core, lang, 3)
+      row.how_text = clip(M.nm(a, lang), 36)
+      lines[#lines + 1] = M.t(lang, "sk_age") .. " · " .. M.nm(a, lang)
+      fx_lines(ab.fx)
+      lines[#lines + 1] = M.t(lang, "how_age")
+    end
+    detail = { title = row.name, lines = lines }
+  elseif kind == "priv" then
+    local e = sys.privileges and sys.privileges[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    row.how_text = M.t(lang, "how_priv_plain")
+    lines[#lines + 1] = M.t(lang, "sk_priv")
+    fx_lines(e.fx)
+    lines[#lines + 1] = M.t(lang, "how_priv")
+    detail = { title = row.name, lines = lines }
+  elseif kind == "trig" then
+    local e = sys.triggered and sys.triggered[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    row.how_text = M.t(lang, "how_trig_plain")
+    lines[#lines + 1] = M.t(lang, "sk_trig")
+    fx_lines(e.fx)
+    local conds = M.cond_lines(e.cond, ctx)
+    if #conds > 0 then
+      lines[#lines + 1] = M.t(lang, "cond_head2")
+      for _, c in ipairs(conds) do lines[#lines + 1] = "• " .. clip(c, 110) end
+    end
+    lines[#lines + 1] = M.t(lang, "how_trig")
+    detail = { title = row.name, lines = lines }
+  elseif kind == "mon" then
+    local e = sys.monuments and sys.monuments[rest] or {}
+    row.name = M.nm(e, lang)
+    local tiers = e.tiers or {}
+    local tk = sorted_keys(tiers)
+    local top = tk[#tk] and tiers[tk[#tk]] or {}
+    row.fx_text = M.fx_summary(top, core, lang, 3)
+    if e.start and e.start ~= "" then
+      row.how_text = clip(M.t(lang, "how_monument", e.start), 36)
+    else
+      row.how_text = M.t(lang, "how_monument_plain")
+    end
+    lines[#lines + 1] = M.t(lang, "sk_mon")
+    local shown = math.max(1, #tk - 2)
+    for i = shown, #tk do
+      lines[#lines + 1] = "• " .. tk[i] .. M.t(lang, "colon") .. M.fx_summary(tiers[tk[i]], core, lang, 5)
+    end
+    lines[#lines + 1] = M.t(lang, "how_mon")
+    detail = { title = row.name, lines = lines }
+  elseif kind == "ni" then
+    local te = cat.tags and cat.tags[rest] or {}
+    row.name = M.tag_name(cat, rest, lang) .. " (" .. rest .. ")"
+    row.fx_text = M.fx_summary(te.ni, core, lang, 3)
+    row.how_text = clip(M.t(lang, "how_ni", M.tag_name(cat, rest, lang)), 36)
+    lines[#lines + 1] = M.t(lang, "ni_head")
+    fx_lines(te.ni)
+    lines[#lines + 1] = M.t(lang, "how_ni", M.tag_name(cat, rest, lang))
+    if te.egt == 1 then lines[#lines + 1] = M.t(lang, "egt_note") end
+    detail = { title = row.name, lines = lines }
+  elseif kind == "tmod" then
+    local e = cat.tmods and cat.tmods[rest] or {}
+    row.name = M.nm(e, lang)
+    row.fx_text = M.fx_summary(e.fx, core, lang, 3)
+    row.how_text = M.t(lang, "how_tmod")
+    lines[#lines + 1] = M.t(lang, "sk_mod")
+    fx_lines(e.fx)
+    lines[#lines + 1] = M.t(lang, "how_tmod")
+    detail = { title = row.name, lines = lines }
+  end
+  detail.title = detail.title ~= "?" and detail.title or row.name
+  local tip_lines = {}
+  tip_lines[#tip_lines + 1] = detail.title
+  for _, l in ipairs(detail.lines) do tip_lines[#tip_lines + 1] = l end
+  row.tip = M.join_tip(tip_lines, 13, 120)
+  row.detail = detail
+  return row
 end
 
 return M
